@@ -19,7 +19,9 @@ const { scoutJobs, applyToJob } = require('./agents/jobApplier');
 const { scoutProspects, sendConnection } = require('./agents/networking');
 const { generateImage } = require('./agents/visualGenerator');
 const { publishPost } = require('./agents/publisher');
-const { interactiveLogin, hasSession } = require('./agents/linkedinAuth');
+const { interactiveLogin, hasSession, getSessionHealth } = require('./agents/linkedinAuth');
+const { getAccountWarmupStatus } = require('./utils/warmupSchedule');
+const { notifier } = require('./utils/notifier');
 const { 
   parseResume, 
   tailorCoverLetter, 
@@ -77,14 +79,68 @@ const upload = multer({
 
 // 1. Health & Security Status
 app.get('/api/health', (req, res) => {
+  const sessionHealth = getSessionHealth();
   res.json({
     status: 'online',
     timestamp: new Date().toISOString(),
-    sessionActive: hasSession(),
+    sessionActive: sessionHealth.status === 'HEALTHY' || sessionHealth.status === 'EXPIRING_SOON',
+    sessionHealth,
     firebaseProject: config.FIREBASE_PROJECT_ID,
     geminiConfigured: Boolean(config.GEMINI_API_KEY),
+    notificationsActive: notifier.isConfigured(),
     securityShield: 'Active (Strict Credential Encryption Enabled)'
   });
+});
+
+// 1b. LinkedIn Session Health & Expiration Monitor
+app.get('/api/session/health', (req, res) => {
+  res.json({
+    success: true,
+    ...getSessionHealth()
+  });
+});
+
+// 1c. Account Warm-Up & Safe Quota Status
+app.get('/api/quotas/warmup', async (req, res) => {
+  const warmup = await getAccountWarmupStatus();
+  res.json({
+    success: true,
+    warmup
+  });
+});
+
+// 1d. Notification Webhook Status & Live Test
+app.get('/api/notifications/status', (req, res) => {
+  res.json({
+    isConfigured: notifier.isConfigured(),
+    discord: Boolean(notifier.discordWebhookUrl),
+    telegram: Boolean(notifier.telegramBotToken && notifier.telegramChatId)
+  });
+});
+
+app.post('/api/notifications/test', async (req, res) => {
+  try {
+    if (!notifier.isConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: 'No notification channels configured. Add DISCORD_WEBHOOK_URL or TELEGRAM credentials to server/.env'
+      });
+    }
+
+    await notifier.notify({
+      title: '🧪 LinkedAI Test Alert',
+      description: 'Your notification webhook pipeline is working properly!',
+      color: 0x3b82f6,
+      fields: [
+        { name: 'Timestamp', value: new Date().toLocaleString() },
+        { name: 'Environment', value: process.env.NODE_ENV || 'development' }
+      ]
+    });
+
+    res.json({ success: true, message: 'Test notification dispatched successfully!' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // 2. Resume Parsing with Gemini

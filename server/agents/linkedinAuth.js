@@ -33,31 +33,101 @@ async function launchBrowserSafe(options = {}) {
 }
 
 function hasSession() {
+  const health = getSessionHealth();
+  return health.status === 'HEALTHY' || health.status === 'EXPIRING_SOON';
+}
+
+function getSessionHealth() {
   // Check for legacy plaintext session and auto-migrate to AES-256-GCM
   if (fs.existsSync(config.SESSION_FILE) && !fs.existsSync(config.SESSION_ENC_FILE)) {
     cryptoVault.migratePlaintextSession(config.SESSION_FILE, config.SESSION_ENC_FILE);
   }
 
-  if (fs.existsSync(config.SESSION_ENC_FILE)) {
-    try {
-      const data = cryptoVault.loadEncryptedSession(config.SESSION_ENC_FILE);
-      return Array.isArray(data?.cookies) && data.cookies.some(c => c.name === 'li_at');
-    } catch (err) {
-      logger.warn({ err: err.message }, 'Failed to read encrypted session');
-      return false;
-    }
+  const targetFile = fs.existsSync(config.SESSION_ENC_FILE) 
+    ? config.SESSION_ENC_FILE 
+    : (fs.existsSync(config.SESSION_FILE) ? config.SESSION_FILE : null);
+
+  if (!targetFile) {
+    return {
+      status: 'UNAUTHENTICATED',
+      label: 'No Active Session',
+      isEncrypted: false,
+      daysRemaining: 0,
+      expiresAt: null
+    };
   }
 
-  if (fs.existsSync(config.SESSION_FILE)) {
-    try {
-      const raw = fs.readFileSync(config.SESSION_FILE, 'utf-8');
-      const data = JSON.parse(raw);
-      return Array.isArray(data.cookies) && data.cookies.some(c => c.name === 'li_at');
-    } catch (_) {
-      return false;
+  try {
+    let data;
+    const isEncrypted = targetFile.endsWith('.enc');
+    if (isEncrypted) {
+      data = cryptoVault.loadEncryptedSession(targetFile);
+    } else {
+      data = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
     }
+
+    const liAt = Array.isArray(data?.cookies) ? data.cookies.find(c => c.name === 'li_at') : null;
+    if (!liAt) {
+      return {
+        status: 'UNAUTHENTICATED',
+        label: 'Missing li_at token',
+        isEncrypted,
+        daysRemaining: 0,
+        expiresAt: null
+      };
+    }
+
+    const expiresSec = liAt.expires || 0;
+    const nowSec = Date.now() / 1000;
+    
+    if (expiresSec <= 0) {
+      return {
+        status: 'HEALTHY',
+        label: 'Active Session Cookie',
+        isEncrypted,
+        daysRemaining: 365,
+        expiresAt: null
+      };
+    }
+
+    const remainingDays = Math.max(0, Math.round((expiresSec - nowSec) / 86400));
+    const expiresDate = new Date(expiresSec * 1000).toISOString();
+
+    if (remainingDays <= 0) {
+      return {
+        status: 'EXPIRED',
+        label: 'Session Expired',
+        isEncrypted,
+        daysRemaining: 0,
+        expiresAt: expiresDate
+      };
+    } else if (remainingDays <= 3) {
+      return {
+        status: 'EXPIRING_SOON',
+        label: `Expiring Soon (${remainingDays}d)`,
+        isEncrypted,
+        daysRemaining: remainingDays,
+        expiresAt: expiresDate
+      };
+    } else {
+      return {
+        status: 'HEALTHY',
+        label: `Healthy (${remainingDays}d left)`,
+        isEncrypted,
+        daysRemaining: remainingDays,
+        expiresAt: expiresDate
+      };
+    }
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Failed to compute session health');
+    return {
+      status: 'ERROR',
+      label: 'Read Error',
+      isEncrypted: false,
+      daysRemaining: 0,
+      expiresAt: null
+    };
   }
-  return false;
 }
 
 async function interactiveLogin(timeoutSec = 180) {
@@ -207,6 +277,7 @@ agentRegistry.register('INTERACTIVE_AUTH', new AuthAgent());
 
 module.exports = {
   hasSession,
+  getSessionHealth,
   interactiveLogin,
   getBrowserAndPage,
   delay,

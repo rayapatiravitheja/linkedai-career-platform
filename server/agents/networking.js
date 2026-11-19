@@ -6,6 +6,7 @@
 const { getBrowserAndPage, delay } = require('./linkedinAuth');
 const { generateConnectionNote } = require('./aiService');
 const { saveLead, logTaskEvent, logActivity, db } = require('../firebase/admin');
+const { notifier } = require('../utils/notifier');
 
 /**
  * Scouts verified recruiter & hiring manager prospects across multiple LinkedIn channels
@@ -215,6 +216,17 @@ async function scoutProspects(targetRole = 'Technical Recruiter', company = '', 
 
     await logActivity('networking', '🤝', `Sourced ${prospects.length} verified recruiter leads for "${targetRole}"`);
     if (taskId) await logTaskEvent(taskId, `✅ Sourced ${prospects.length} verified recruiter leads saved to CRM.`);
+
+    // Push notification for top discovered lead
+    if (prospects.length > 0) {
+      const topLead = prospects[0];
+      notifier.notifyLeadScouted({
+        name: `${topLead.name} (+${prospects.length - 1} more)`,
+        headline: topLead.headline,
+        profileUrl: topLead.profileUrl,
+        targetRole
+      }).catch(() => {});
+    }
   } catch (err) {
     console.error('[Networking] Scout error:', err.message);
     if (taskId) await logTaskEvent(taskId, `❌ Error scouting prospects: ${err.message}`);

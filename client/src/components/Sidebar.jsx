@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   LayoutDashboard, 
   Search, 
@@ -12,11 +12,29 @@ import {
   CheckCircle2,
   Layers,
   Mic,
-  FileText
+  FileText,
+  KeyRound,
+  ShieldAlert
 } from 'lucide-react';
 import { getSavedFirebaseProjectId } from '../firebase/config';
 
 export default function Sidebar({ activeTab, setActiveTab, stats = {} }) {
+  const [sessionHealth, setSessionHealth] = useState(null);
+
+  useEffect(() => {
+    const fetchSessionHealth = async () => {
+      try {
+        const res = await fetch('http://localhost:5000/api/session/health');
+        const data = await res.json();
+        if (data.success) {
+          setSessionHealth(data);
+        }
+      } catch (_) {}
+    };
+    fetchSessionHealth();
+    const interval = setInterval(fetchSessionHealth, 60000);
+    return () => clearInterval(interval);
+  }, []);
   const navItems = [
     { id: 'dashboard', label: 'Executive Dashboard', icon: LayoutDashboard, badge: null },
     { id: 'jobs', label: 'AI Job Scout', icon: Search, badge: stats.jobsCount || null },
@@ -97,6 +115,20 @@ export default function Sidebar({ activeTab, setActiveTab, stats = {} }) {
             </span>
             <span className="text-[10px] font-semibold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-full border border-blue-500/20">
               Express + Playwright
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-amber-400" /> LinkedIn Session
+            </span>
+            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
+              sessionHealth?.status === 'HEALTHY' ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' :
+              sessionHealth?.status === 'EXPIRING_SOON' ? 'text-amber-400 bg-amber-500/10 border-amber-500/20' :
+              'text-red-400 bg-red-500/10 border-red-500/20'
+            }`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sessionHealth?.status === 'HEALTHY' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+              {sessionHealth?.label || 'Checking...'}
             </span>
           </div>
 

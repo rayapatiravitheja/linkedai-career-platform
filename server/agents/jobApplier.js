@@ -11,6 +11,7 @@ const { scoreJob } = require('./aiService');
 const { saveJob, saveApplication, getAnswerBank, logTaskEvent, logActivity } = require('../firebase/admin');
 const { BaseAgent } = require('../orchestrator/BaseAgent');
 const { agentRegistry } = require('../orchestrator/AgentRegistry');
+const { notifier } = require('../utils/notifier');
 
 // Canonical LinkedIn Geo Dictionary & Normalizer
 const LOCATION_GEO_MAP = {
@@ -320,6 +321,16 @@ async function applyToJob(jobUrl, taskId = null) {
         });
         await logActivity('applier', '✅', `Submitted Easy Apply for ${jobUrl}`);
         if (taskId) await logTaskEvent(taskId, `🎉 ${result.message}`);
+
+        // Dispatch instant push notification (Discord/Telegram)
+        notifier.notifyJobApplied({
+          jobTitle: answers.job_title || 'LinkedIn Job',
+          company: answers.company || 'Employer',
+          location: answers.current_city || 'India',
+          matchScore: 90,
+          url: jobUrl
+        }).catch(() => {});
+
         break;
       }
 

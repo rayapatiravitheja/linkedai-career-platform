@@ -8,6 +8,7 @@ const path = require('path');
 const config = require('../config');
 const { getBrowserAndPage, delay } = require('./linkedinAuth');
 const { savePost, logTaskEvent, logActivity } = require('../firebase/admin');
+const { notifier } = require('../utils/notifier');
 
 /**
  * Downloads a remote image URL to local disk for Playwright file upload
@@ -152,6 +153,12 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
       });
       await logActivity('publisher', '📢', `Published LinkedIn post: "${text.slice(0, 35)}..."`);
       if (taskId) await logTaskEvent(taskId, '🎉 Post published to LinkedIn feed successfully!');
+
+      // Push notification
+      notifier.notifyPostPublished({
+        content: text,
+        mediaAttached: Boolean(finalMediaPath)
+      }).catch(() => {});
     } else {
       result.message = 'Post submit button was not clickable.';
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
