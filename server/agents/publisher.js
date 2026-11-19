@@ -47,21 +47,26 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
     await delay(3000, 4500);
 
     // 1. Locate and click "Start a post"
-    // Modern LinkedIn uses a styled div or button inside the feed share container
-    const startBtn = page.getByText('Start a post', { exact: false }).first();
-    const startCount = await startBtn.count();
+    // Modern LinkedIn uses an accessible div[role="button"] or button inside the feed share container
+    const startTrigger = page.locator(
+      'div[role="button"][aria-label*="Start a post" i], ' +
+      'button[aria-label*="Start a post" i], ' +
+      ':is(button, div[role="button"]):has-text("Start a post"), ' +
+      'button.share-box-feed-entry__trigger'
+    ).first();
 
-    if (startCount === 0) {
-      // Fallback selector probe
+    try {
+      await startTrigger.waitFor({ state: 'visible', timeout: 25000 });
+      await startTrigger.click();
+    } catch (_) {
+      // Fallback selector probe if dynamic hydration was delayed
       const fallbackBtn = page.locator(':is(button, div, span):has-text("Start a post"), [aria-label*="Start a post" i]').first();
       if ((await fallbackBtn.count()) === 0) {
         result.message = 'Could not find "Start a post" button on feed.';
         if (taskId) await logTaskEvent(taskId, `❌ ${result.message}`);
         return result;
       }
-      await fallbackBtn.click();
-    } else {
-      await startBtn.click();
+      await fallbackBtn.click({ force: true });
     }
 
     if (taskId) await logTaskEvent(taskId, '📝 Post modal opened.');
@@ -94,8 +99,8 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
             await fileChooser.setFiles(finalMediaPath);
             await delay(2500, 4000);
 
-            // Click "Next" in photo preview modal if present
-            const nextBtn = page.locator('button:text-is("Next"), button:has-text("Next")').first();
+            // Click "Next" or "Done" in photo preview modal if present
+            const nextBtn = page.locator('button:text-is("Next"):visible, button:has-text("Next"):visible, button:text-is("Done"):visible, button:has-text("Done"):visible').first();
             if ((await nextBtn.count()) > 0) {
               await nextBtn.click();
               await delay(1500, 2500);
@@ -110,9 +115,9 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
     // 4. Locate and focus the Tiptap / ProseMirror editor
     if (taskId) await logTaskEvent(taskId, '✍️ Inserting post copy into editor...');
     const editor = page.locator('div.tiptap.ProseMirror, div[role="textbox"][contenteditable="true"]').first();
-    const editorCount = await editor.count();
-
-    if (editorCount === 0) {
+    try {
+      await editor.waitFor({ state: 'visible', timeout: 15000 });
+    } catch (_) {
       result.message = 'Post text editor not found in modal.';
       if (taskId) await logTaskEvent(taskId, `❌ ${result.message}`);
       return result;
@@ -121,20 +126,25 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
     await editor.click();
     await delay(600, 1000);
     await page.keyboard.insertText(text);
-    await delay(2000, 3000);
+    await delay(1500, 2500);
 
-    // 5. Click the "Post" button
-    const primaryPostBtn = page.getByRole('button', { name: 'Post', exact: true }).first();
-    const fallbackPostBtn = page.locator('button:text-is("Post"):visible, div[role="dialog"] button:has-text("Post"):visible').first();
-    const postBtn = (await primaryPostBtn.count()) > 0 ? primaryPostBtn : fallbackPostBtn;
+    // 5. Click the "Post" button (scoped strictly to visible modal/container)
+    const postBtn = page.locator(
+      ':is(div.share-box-modal, div:has(div.tiptap.ProseMirror), div.share-creation-state, div[role="dialog"]) button:has-text("Post"):visible, ' +
+      'button.share-actions__primary-action:visible, ' +
+      'button:has-text("Post"):visible'
+    ).first();
 
-    if ((await postBtn.count()) > 0) {
-      // Ensure the button is enabled
+    const postBtnCount = await postBtn.count();
+
+    if (postBtnCount > 0) {
       await delay(1000, 1500);
-      const isDisabled = await postBtn.isDisabled();
+      let isDisabled = await postBtn.isDisabled().catch(() => false);
       if (isDisabled) {
-        // Try triggering input event or pressing Enter
-        await editor.press('Enter');
+        // Trigger React change detection
+        await editor.click();
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Backspace');
         await delay(1000, 1500);
       }
 

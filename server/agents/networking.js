@@ -255,22 +255,26 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
     await page.goto(profileUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await delay(3000, 4500);
 
-    // 1. Locate the "Connect" button directly or via the "More" dropdown
-    let connectBtn = page.locator(':is(button, div[role="button"]):has-text("Connect"), button[aria-label*="Connect" i], button[aria-label*="Invite" i]').first();
+    // 1. Locate the "Connect" button strictly scoped to the profile main container
+    const mainContainer = page.locator('main, div.scaffold-layout__main, section.artdeco-card').first();
+    
+    // Check for direct Connect button/link in profile top card
+    let connectBtn = mainContainer.locator(':is(button, a, div[role="button"]):has-text("Connect"), :is(button, a, div[role="button"])[aria-label*="Invite" i], :is(button, a, div[role="button"])[aria-label*="Connect" i]').first();
     let hasConnect = (await connectBtn.count()) > 0;
 
     if (!hasConnect) {
-      const moreBtn = page.locator('button[aria-label="More actions"], button:has-text("More")').first();
+      // Check in the profile header "More actions" dropdown
+      const moreBtn = mainContainer.locator(':is(button, a)[aria-label*="More actions" i], :is(button, a):has-text("More")').first();
       if ((await moreBtn.count()) > 0) {
         await moreBtn.click();
         await delay(800, 1400);
-        connectBtn = page.locator('div[aria-label*="Connect" i], button:has-text("Connect"), span:has-text("Connect")').first();
+        connectBtn = page.locator(':is(div[role="menu"], div[role="dialog"], .artdeco-dropdown__content) :is(button, div, span, a):has-text("Connect"), :is(div[role="menu"], div[role="dialog"]) [aria-label*="Invite" i]').first();
         hasConnect = (await connectBtn.count()) > 0;
       }
     }
 
     if (!hasConnect) {
-      result.message = 'Connect button not available (already 1st-degree connection, invitation pending, or locked).';
+      result.message = 'Connect button not available (already 1st-degree connection, invitation pending, or profile locked).';
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
       return result;
     }
@@ -278,31 +282,93 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
     await connectBtn.click();
     await delay(1500, 2500);
 
-    // 2. Personalize note if provided
-    if (note && note.trim().length > 0) {
-      const addNoteBtn = page.locator('button[aria-label="Add a note"], button:has-text("Add a note")').first();
-      if ((await addNoteBtn.count()) > 0) {
-        await addNoteBtn.click();
-        await delay(800, 1500);
+    // 2. Check if a connection modal dialog appeared
+    const modalDialog = page.locator('div[role="dialog"]:visible, .artdeco-modal:visible').first();
+    const hasModal = (await modalDialog.count()) > 0;
 
-        const textarea = page.locator('textarea[name="message"], textarea#custom-message').first();
-        if ((await textarea.count()) > 0) {
-          await textarea.fill(note.slice(0, 300));
-          await delay(1000, 1800);
+    if (hasModal) {
+      // Check if recipient requires email address verification to connect
+      const emailInput = modalDialog.locator('input[type="email"], input[name="email"], input#email').first();
+      if ((await emailInput.count()) > 0) {
+        result.message = 'Recipient requires email verification to connect due to LinkedIn privacy settings.';
+        if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
+        return result;
+      }
+
+      // If a personalized note is provided
+      if (note && note.trim().length > 0) {
+        const addNoteBtn = modalDialog.locator('button[aria-label*="Add a note" i], button:has-text("Add a note")').first();
+        if ((await addNoteBtn.count()) > 0) {
+          await addNoteBtn.click();
+          await delay(800, 1500);
+
+          const textarea = modalDialog.locator('textarea[name="message"], textarea#custom-message, textarea').first();
+          if ((await textarea.count()) > 0) {
+            await textarea.fill(note.slice(0, 300));
+            await delay(1000, 1800);
+          }
+        }
+      }
+
+      // Locate send button inside the modal
+      let sendBtn = modalDialog.locator('button[aria-label*="Send invitation" i], button[aria-label*="Send now" i], button:has-text("Send"), button:has-text("Send without a note")').first();
+      
+      // If no note was provided, prefer "Send without a note" button if present
+      if (!note || note.trim().length === 0) {
+        const sendWithoutNote = modalDialog.locator('button:has-text("Send without a note"), button[aria-label*="Send without a note" i]').first();
+        if ((await sendWithoutNote.count()) > 0) {
+          sendBtn = sendWithoutNote;
+        }
+      }
+
+      if ((await sendBtn.count()) > 0) {
+        await sendBtn.click();
+        await delay(2500, 4000);
+        result.success = true;
+        result.message = 'Connection invitation sent successfully!';
+      } else {
+        result.message = 'Could not find Send button in modal.';
+        if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
+        return result;
+      }
+    } else {
+      // 3. 1-Click Direct Connect: No modal was opened, verify if button changed to "Pending"
+      await delay(1500, 2500);
+      const isPending = await mainContainer.evaluate(el => {
+        return /pending|invitation sent/i.test(el.innerText);
+      }).catch(() => false);
+
+      const toastPresent = await page.locator('.artdeco-toast-item, [role="alert"]').count().catch(() => 0);
+
+      if (isPending || toastPresent > 0) {
+        result.success = true;
+        result.message = 'Connection invitation sent successfully (1-click direct connect)!';
+      } else {
+        // Fallback: check again if send button is floating on screen
+        const globalSend = page.locator('button[aria-label*="Send invitation" i], button:has-text("Send without a note"), button[aria-label*="Send now" i]').first();
+        if ((await globalSend.count()) > 0) {
+          await globalSend.click();
+          await delay(2000, 3500);
+          result.success = true;
+          result.message = 'Connection invitation sent successfully!';
+        } else {
+          // Verify if Connect button is now gone or changed
+          const connectStillThere = await mainContainer.locator(':is(button, a):has-text("Connect")').count();
+          if (connectStillThere === 0) {
+            result.success = true;
+            result.message = 'Connection invitation dispatched successfully!';
+          } else {
+            result.message = 'Could not confirm connection dispatch.';
+            if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
+            return result;
+          }
         }
       }
     }
 
-    // 3. Click Send
-    const sendBtn = page.locator('button[aria-label="Send now"], button:has-text("Send"), button[aria-label*="Send invitation" i]').first();
-    if ((await sendBtn.count()) > 0) {
-      await sendBtn.click();
-      await delay(2500, 4000);
-
-      result.success = true;
-      result.message = 'Connection invitation sent successfully!';
+    if (result.success) {
       await logActivity('networking', '✉️', `Dispatched connection request to: ${profileUrl}`);
-      if (taskId) await logTaskEvent(taskId, '✅ Connection invitation dispatched successfully!');
+      if (taskId) await logTaskEvent(taskId, `✅ ${result.message}`);
 
       // Update lead in Firestore if matching doc exists
       try {
@@ -313,9 +379,6 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
           });
         }
       } catch (_) {}
-    } else {
-      result.message = 'Could not find Send button in modal.';
-      if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
     }
   } catch (err) {
     result.message = `Send error: ${err.message}`;
