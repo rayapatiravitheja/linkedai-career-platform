@@ -1,0 +1,135 @@
+// ================================================================
+//  worker/agents/aiService.js
+//  Unified AI logic for job scoring, connection notes, and posts
+// ================================================================
+
+const axios = require('axios');
+const config = require('../config');
+
+async function callGroq(systemPrompt, userPrompt, maxTokens = 500) {
+  if (!config.GROQ_API_KEY) throw new Error('GROQ_API_KEY not configured');
+  const res = await axios.post(
+    'https://api.groq.com/openai/v1/chat/completions',
+    {
+      model: 'llama-3.3-70b-versatile',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      max_tokens: maxTokens,
+      temperature: 0.7,
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${config.GROQ_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      timeout: 25000,
+    }
+  );
+  return res.data?.choices?.[0]?.message?.content?.trim() || '';
+}
+
+/**
+ * Explainable Multi-Factor Matching Algorithm:
+ * S = 0.40 * S_skills + 0.30 * S_experience + 0.15 * S_workplace + 0.15 * S_title
+ */
+async function scoreJob(title, company, description = '', goal = 'Full Stack Engineer', candidateProfile = {}) {
+  const combinedText = `${title} ${company} ${description}`.toLowerCase();
+  
+  // 1. Skills Sub-Score (40% weight)
+  const candidateSkills = (candidateProfile.skills || 'React, Node.js, TypeScript, Python, Firebase, PostgreSQL, Docker')
+    .toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+  let matchedSkillsCount = 0;
+  for (const skill of candidateSkills) {
+    if (combinedText.includes(skill)) matchedSkillsCount++;
+  }
+  const skillsScore = candidateSkills.length > 0 
+    ? Math.min(100, Math.round(55 + (matchedSkillsCount / Math.max(1, candidateSkills.length * 0.3)) * 45))
+    : 80;
+
+  // 2. Experience Sub-Score (30% weight)
+  const candidateExp = parseInt(candidateProfile.years_experience || '3', 10);
+  let expScore = 85;
+  if (/senior|lead|principal|staff/i.test(title)) {
+    expScore = candidateExp >= 4 ? 90 : 70;
+  } else if (/junior|entry|intern/i.test(title)) {
+    expScore = candidateExp <= 2 ? 95 : 75;
+  } else {
+    expScore = 85;
+  }
+
+  // 3. Workplace Sub-Score (15% weight)
+  let workplaceScore = 85;
+  if (/remote/i.test(combinedText)) workplaceScore = 95;
+  else if (/hybrid/i.test(combinedText)) workplaceScore = 90;
+  else if (/on-site/i.test(combinedText)) workplaceScore = 80;
+
+  // 4. Title Alignment Sub-Score (15% weight)
+  let titleScore = 75;
+  const goalWords = goal.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+  let goalMatches = 0;
+  for (const w of goalWords) {
+    if (title.toLowerCase().includes(w)) goalMatches++;
+  }
+  titleScore = Math.min(100, 70 + (goalMatches * 15));
+
+  // Multi-factor weighted score
+  const finalScore = Math.round(
+    0.40 * skillsScore +
+    0.30 * expScore +
+    0.15 * workplaceScore +
+    0.15 * titleScore
+  );
+
+  return {
+    score: Math.max(50, Math.min(99, finalScore)),
+    reason: `Multi-factor match: ${skillsScore}% skills, ${expScore}% seniority alignment.`,
+    breakdown: {
+      skills: skillsScore,
+      experience: expScore,
+      workplace: workplaceScore,
+      title: titleScore,
+    }
+  };
+}
+
+async function generateConnectionNote(name, headline, goal = '') {
+  const firstName = (name || '').split(' ')[0] || 'there';
+  const system = 'Write a short, genuine, non-salesy LinkedIn connection request note under 280 characters. Output ONLY the note text.';
+  const user = `Connecting with: ${name} (${headline})\nMy goal: ${goal || 'Growing network and exchanging industry insights'}`;
+  try {
+    const note = await callGroq(system, user, 80);
+    return note.slice(0, 300);
+  } catch (_) {
+    return `Hi ${firstName}, I came across your profile and was impressed by your work in ${headline.slice(0, 35)}. Would love to connect and follow your journey!`.slice(0, 300);
+  }
+}
+
+async function generatePost(topic, tone = 'Thought Leader') {
+  const system = 'You are an elite LinkedIn content strategist. Write a high-converting post with a gripping 1-line hook, clean line breaks (1-2 sentences per line), 3 concise takeaways, a question/CTA, and exactly 3 hashtags. Max 1200 characters.';
+  const user = `Topic: ${topic}\nTone: ${tone}`;
+  try {
+    return await callGroq(system, user, 650);
+  } catch (_) {
+    return `Most people misunderstand ${topic}.\n\nOver the past year, I realized 3 critical principles that changed how I work:\n\n1. Systems beat willpower every single time.\n2. Compounding consistency outperforms periodic sprints.\n3. Building leverage in public creates unfair advantages.\n\nWhat has been your biggest learning with ${topic} recently?\n\n#Leadership #Innovation #Growth`;
+  }
+}
+
+async function generateVisualPrompt(topic, postText = '') {
+  const system = 'Turn this LinkedIn topic into a concise (max 30 words) prompt for a modern 3D tech illustration or professional graphic. No text inside the image. Output ONLY the prompt.';
+  const user = `Topic: ${topic}\nPost: ${postText.slice(0, 300)}`;
+  try {
+    return await callGroq(system, user, 60);
+  } catch (_) {
+    return `Modern minimalist 3D tech illustration of ${topic || 'future technology'}, isometric perspective, deep navy and electric cyan palette, 8k render`;
+  }
+}
+
+module.exports = {
+  scoreJob,
+  generateConnectionNote,
+  generatePost,
+  generateVisualPrompt,
+};
+

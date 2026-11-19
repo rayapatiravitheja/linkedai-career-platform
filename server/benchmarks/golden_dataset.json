@@ -1,0 +1,244 @@
+{
+  "metadata": {
+    "version": "1.0.0",
+    "description": "LinkedAI Ground Truth Evaluation Dataset for Job Recommendation & Candidate Fit Scoring",
+    "created_at": "2026-11-11",
+    "annotators": 2,
+    "resolution_policy": "Average score with expert consensus on mismatch categories"
+  },
+  "candidate_profiles": [
+    {
+      "id": "cand_senior_fullstack",
+      "headline": "Senior Full Stack Software Engineer",
+      "years_experience": 5,
+      "skills": "React, Node.js, TypeScript, Python, Firebase, PostgreSQL, Docker, AWS, System Design",
+      "workplace_preference": "Remote or Hybrid",
+      "target_location": "Bengaluru"
+    },
+    {
+      "id": "cand_mid_backend",
+      "headline": "Backend Engineer",
+      "years_experience": 3,
+      "skills": "Go, Python, PostgreSQL, Redis, Kubernetes, Kafka, Microservices",
+      "workplace_preference": "Hybrid",
+      "target_location": "Bengaluru"
+    },
+    {
+      "id": "cand_junior_frontend",
+      "headline": "Junior Frontend Developer",
+      "years_experience": 1,
+      "skills": "HTML, CSS, JavaScript, React, Tailwind CSS, Git",
+      "workplace_preference": "Any",
+      "target_location": "Bengaluru"
+    },
+    {
+      "id": "cand_staff_architect",
+      "headline": "Staff Distributed Systems Architect",
+      "years_experience": 11,
+      "skills": "Distributed Systems, High Throughput Architecture, Cloud Governance, Java, Go, GCP, Terraform",
+      "workplace_preference": "Remote",
+      "target_location": "Remote"
+    },
+    {
+      "id": "cand_data_engineer",
+      "headline": "Data & ML Engineer",
+      "years_experience": 4,
+      "skills": "Python, Spark, SQL, BigQuery, Airflow, PyTorch, Scikit-Learn, Docker",
+      "workplace_preference": "Hybrid",
+      "target_location": "Bengaluru"
+    }
+  ],
+  "benchmark_pairs": [
+    {
+      "id": "pair_01",
+      "candidate_id": "cand_senior_fullstack",
+      "job": {
+        "title": "Senior Full Stack Developer",
+        "company": "SaaS Platform Technologies",
+        "description": "Looking for Senior Full Stack Developer with 4-6 years in React, Node.js, TypeScript, PostgreSQL and AWS. Hybrid Bengaluru.",
+        "workplace": "Hybrid",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 92,
+        "skills_score": 95,
+        "experience_score": 92,
+        "workplace_score": 90,
+        "title_score": 90,
+        "consensus": "Near-ideal alignment across technology stack and required seniority."
+      }
+    },
+    {
+      "id": "pair_02",
+      "candidate_id": "cand_senior_fullstack",
+      "job": {
+        "title": "Chief Technology Officer / VP Engineering",
+        "company": "Venture Studio",
+        "description": "Seeking executive CTO with 12+ years experience in fundraising, board governance, and executive team leadership.",
+        "workplace": "On-site",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 58,
+        "skills_score": 65,
+        "experience_score": 50,
+        "workplace_score": 70,
+        "title_score": 55,
+        "consensus": "Significant experience deficit; candidate lacks executive governance background."
+      }
+    },
+    {
+      "id": "pair_03",
+      "candidate_id": "cand_senior_fullstack",
+      "job": {
+        "title": "Full Stack Software Engineer",
+        "company": "Fintech Solutions India",
+        "description": "We need a Full Stack Engineer proficient with React, Python, Docker and relational databases. Remote friendly.",
+        "workplace": "Remote",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 89,
+        "skills_score": 90,
+        "experience_score": 88,
+        "workplace_score": 95,
+        "title_score": 85,
+        "consensus": "Strong overlap on core stack; candidate easily fulfills technical requirements."
+      }
+    },
+    {
+      "id": "pair_04",
+      "candidate_id": "cand_senior_fullstack",
+      "job": {
+        "title": "Junior QA Automation Intern",
+        "company": "Mobile Testing Labs",
+        "description": "Entry-level QA position for recent university graduates to write Selenium mobile UI test scripts.",
+        "workplace": "On-site",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 52,
+        "skills_score": 60,
+        "experience_score": 45,
+        "workplace_score": 70,
+        "title_score": 40,
+        "consensus": "Severely overqualified; job level mismatch."
+      }
+    },
+    {
+      "id": "pair_05",
+      "candidate_id": "cand_mid_backend",
+      "job": {
+        "title": "Backend Go / Kafka Engineer",
+        "company": "Logistics Cloud Engine",
+        "description": "Building real-time tracking pipelines with Go, Kafka, Redis and Kubernetes. 3+ years experience.",
+        "workplace": "Hybrid",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 94,
+        "skills_score": 96,
+        "experience_score": 94,
+        "workplace_score": 90,
+        "title_score": 95,
+        "consensus": "Excellent stack match on Go and event streaming."
+      }
+    },
+    {
+      "id": "pair_06",
+      "candidate_id": "cand_mid_backend",
+      "job": {
+        "title": "Lead Mobile iOS Developer",
+        "company": "Fitness App Studio",
+        "description": "Swift, SwiftUI, CoreAudio expert needed to lead our iOS application development team.",
+        "workplace": "On-site",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 55,
+        "skills_score": 50,
+        "experience_score": 65,
+        "workplace_score": 75,
+        "title_score": 45,
+        "consensus": "Complete language and domain mismatch (Swift/iOS vs. Go/Backend)."
+      }
+    },
+    {
+      "id": "pair_07",
+      "candidate_id": "cand_junior_frontend",
+      "job": {
+        "title": "Junior React Web Developer",
+        "company": "Digital Agency",
+        "description": "Looking for entry-level React developer with good CSS, HTML and JavaScript foundation. 0-2 years experience.",
+        "workplace": "Hybrid",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 91,
+        "skills_score": 92,
+        "experience_score": 95,
+        "workplace_score": 88,
+        "title_score": 90,
+        "consensus": "Ideal junior role aligned with candidate portfolio."
+      }
+    },
+    {
+      "id": "pair_08",
+      "candidate_id": "cand_staff_architect",
+      "job": {
+        "title": "Principal Distributed Systems Architect",
+        "company": "Cloud Infrastructure Corp",
+        "description": "Designing multi-region fault tolerant infrastructure with Go, GCP, Terraform and high throughput message systems.",
+        "workplace": "Remote",
+        "location": "Remote"
+      },
+      "ground_truth": {
+        "score": 95,
+        "skills_score": 96,
+        "experience_score": 95,
+        "workplace_score": 95,
+        "title_score": 94,
+        "consensus": "Exact seniority match with high-throughput cloud requirements."
+      }
+    },
+    {
+      "id": "pair_09",
+      "candidate_id": "cand_data_engineer",
+      "job": {
+        "title": "Data Engineer (Spark, SQL, BigQuery)",
+        "company": "Fintech Analytics Platform",
+        "description": "4+ years in scalable ETL pipelines, Spark, BigQuery and Airflow orchestration.",
+        "workplace": "Hybrid",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 93,
+        "skills_score": 95,
+        "experience_score": 92,
+        "workplace_score": 90,
+        "title_score": 94,
+        "consensus": "Comprehensive alignment on data warehouse tooling and pipeline design."
+      }
+    },
+    {
+      "id": "pair_10",
+      "candidate_id": "cand_data_engineer",
+      "job": {
+        "title": "Senior React Frontend Specialist",
+        "company": "Design Systems Inc",
+        "description": "Creating reusable web component library with Storybook, TypeScript, CSS Modules and Next.js.",
+        "workplace": "Remote",
+        "location": "Bengaluru"
+      },
+      "ground_truth": {
+        "score": 56,
+        "skills_score": 52,
+        "experience_score": 75,
+        "workplace_score": 85,
+        "title_score": 50,
+        "consensus": "Domain divergence: Data engineer evaluated against frontend UI design system role."
+      }
+    }
+  ]
+}
+
