@@ -264,7 +264,30 @@ async function applyToJob(jobUrl, taskId = null) {
         }
       }
 
-      // 2. Resume selection / upload (Step 2)
+      // 2. City / Location Autocomplete (often appears on Step 1 or Step 3)
+      const cityIn = modal.locator('input[placeholder*="city" i], input[placeholder*="location" i], input[id*="city" i], input[aria-label*="city" i], input[aria-label*="location" i]').first();
+      if ((await cityIn.count()) > 0) {
+        const val = await cityIn.inputValue();
+        if (!val) {
+          let targetCity = answers.current_city || 'Bengaluru';
+          if (/bangalore|bengaluru/i.test(targetCity)) targetCity = 'Bengaluru';
+          await cityIn.click();
+          await cityIn.fill(targetCity);
+          await delay(800, 1400);
+
+          const opt = page.locator('[role="option"]:has-text("Bengaluru"), [role="option"]:has-text("Bangalore"), .basic-typeahead__selectable-list li, [role="option"]').first();
+          if ((await opt.count()) > 0) {
+            await opt.click().catch(() => {});
+          } else {
+            await cityIn.press('ArrowDown');
+            await delay(200, 400);
+            await cityIn.press('Enter');
+          }
+          await delay(500, 900);
+        }
+      }
+
+      // 3. Resume selection / upload (Step 2)
       const resumeCards = modal.locator('.jobs-document-upload__title, [data-test-jobs-resume-picker-resume-item], label:has-text(".pdf"), label:has-text(".docx")');
       const cardCount = await resumeCards.count();
       if (cardCount > 0) {
@@ -287,7 +310,7 @@ async function applyToJob(jobUrl, taskId = null) {
         }
       }
 
-      // 3. Work Experience form handling (Step 3)
+      // 4. Work Experience form handling (Step 3)
       const titleIn = modal.locator('input[id*="title" i], input[name*="title" i], input[aria-label*="title" i]').first();
       if ((await titleIn.count()) > 0) {
         const val = await titleIn.inputValue();
@@ -315,28 +338,91 @@ async function applyToJob(jobUrl, taskId = null) {
         }
       }
 
-      // Start dates for experience
-      const selects = modal.locator('select:visible');
-      const selectCount = await selects.count();
-      for (let s = 0; s < selectCount; s++) {
-        const sel = selects.nth(s);
-        const options = await sel.locator('option').allInnerTexts().catch(() => []);
-        if (options.some(o => /january/i.test(o))) {
-          await sel.selectOption({ label: 'January' }).catch(() => {});
-        } else if (options.some(o => /2022/i.test(o))) {
-          await sel.selectOption({ label: '2022' }).catch(() => {});
-        } else if (options.some(o => /^yes/i.test(o.trim()))) {
-          await sel.selectOption({ label: options.find(o => /^yes/i.test(o.trim())) }).catch(() => {});
-        }
-      }
-
       const saveExpBtn = modal.locator('button:has-text("Save")').first();
       if ((await saveExpBtn.count()) > 0) {
         await saveExpBtn.click().catch(() => {});
         await delay(1200, 2000);
       }
 
-      // 4. Numeric inputs (Years of experience)
+      // 5. Custom Select Dropdowns (Years of experience, additional months, Yes/No, proficiency)
+      const selects = modal.locator('select:visible');
+      const selectCount = await selects.count();
+      for (let s = 0; s < selectCount; s++) {
+        const sel = selects.nth(s);
+        const val = await sel.inputValue().catch(() => '');
+        if (!val || val === 'Select an option') {
+          const options = await sel.locator('option').allInnerTexts().catch(() => []);
+          const targetExp = answers.years_experience || '4';
+          const yearOpt = options.find(o => new RegExp(`^${targetExp}\\s*year`, 'i').test(o.trim())) || options.find(o => /4\s*year/i.test(o.trim()));
+          const month0Opt = options.find(o => /^0\s*month/i.test(o.trim()));
+          const yesOpt = options.find(o => /^yes/i.test(o.trim()));
+          const profOpt = options.find(o => /professional|native|fluent/i.test(o.trim()));
+
+          if (yearOpt) {
+            await sel.selectOption({ label: yearOpt }).catch(() => {});
+          } else if (month0Opt) {
+            await sel.selectOption({ label: month0Opt }).catch(() => {});
+          } else if (yesOpt) {
+            await sel.selectOption({ label: yesOpt }).catch(() => {});
+          } else if (profOpt) {
+            await sel.selectOption({ label: profOpt }).catch(() => {});
+          } else if (options.some(o => /january/i.test(o))) {
+            await sel.selectOption({ label: 'January' }).catch(() => {});
+          } else if (options.some(o => /2022/i.test(o))) {
+            await sel.selectOption({ label: '2022' }).catch(() => {});
+          } else if (options.length > 1) {
+            await sel.selectOption({ index: 1 }).catch(() => {});
+          }
+          await delay(200, 400);
+        }
+      }
+
+      // 6. Custom Text Inputs (Notice period, CTC, URLs, etc.)
+      const textInputs = modal.locator('input[type="text"]:visible');
+      const textCount = await textInputs.count();
+      for (let t = 0; t < textCount; t++) {
+        const textIn = textInputs.nth(t);
+        const val = await textIn.inputValue().catch(() => '');
+        if (!val) {
+          const promptInfo = await textIn.evaluate(el => {
+            const ph = el.getAttribute('placeholder') || '';
+            const aria = el.getAttribute('aria-label') || '';
+            let lbl = '';
+            if (el.id) {
+              const labelEl = document.querySelector(`label[for="${el.id}"]`);
+              if (labelEl) lbl = labelEl.innerText;
+            }
+            const container = el.closest('.fb-dash-form-element, .artdeco-text-input--container, [class*="form-element"], section, fieldset');
+            const cText = container ? container.innerText : '';
+            return `${ph} ${aria} ${lbl} ${cText}`.toLowerCase();
+          }).catch(() => '');
+
+          if (promptInfo.includes('city') || promptInfo.includes('location')) {
+            // Already handled in city typeahead
+            continue;
+          } else if (promptInfo.includes('notice') && (promptInfo.includes('day') || promptInfo.includes('number'))) {
+            await textIn.fill('30');
+          } else if (promptInfo.includes('notice')) {
+            await textIn.fill(answers.notice_period || 'Immediately');
+          } else if (promptInfo.includes('current') && (promptInfo.includes('ctc') || promptInfo.includes('compensation') || promptInfo.includes('salary'))) {
+            await textIn.fill('800000');
+          } else if (promptInfo.includes('expected') && (promptInfo.includes('ctc') || promptInfo.includes('compensation') || promptInfo.includes('salary'))) {
+            await textIn.fill('1200000');
+          } else if (promptInfo.includes('ctc') || promptInfo.includes('salary') || promptInfo.includes('compensation')) {
+            await textIn.fill('1000000');
+          } else if (promptInfo.includes('linkedin')) {
+            await textIn.fill('https://www.linkedin.com/in/rayapati-sandeep-kumar');
+          } else if (promptInfo.includes('portfolio') || promptInfo.includes('website') || promptInfo.includes('github') || promptInfo.includes('url')) {
+            await textIn.fill('https://github.com/rayapati-sandeep-kumar');
+          } else {
+            // Generic numerical or short text answer
+            await textIn.fill(answers.years_experience || '4');
+          }
+          await delay(200, 400);
+        }
+      }
+
+      // 7. Numeric inputs (Years of experience)
       const numInputs = modal.locator('input[type="number"]:visible, input[id*="numeric" i]:visible');
       const numCount = await numInputs.count();
       for (let n = 0; n < numCount; n++) {
@@ -348,7 +434,7 @@ async function applyToJob(jobUrl, taskId = null) {
         }
       }
 
-      // 5. Radio buttons (Yes/No questions)
+      // 8. Radio buttons (Yes/No questions)
       const radios = modal.locator('input[type="radio"]:visible');
       const radioCount = await radios.count();
       for (let r = 0; r < radioCount; r++) {
@@ -362,18 +448,6 @@ async function applyToJob(jobUrl, taskId = null) {
               await lbl.click().catch(() => {});
             }
           }
-        }
-      }
-
-      // 6. City autocomplete
-      const cityIn = modal.locator('input[id*="city" i]:visible, input[aria-label*="city" i]:visible').first();
-      if ((await cityIn.count()) > 0) {
-        const val = await cityIn.inputValue();
-        if (!val) {
-          await cityIn.fill('Bengaluru');
-          await delay(600, 1000);
-          const opt = modal.locator('.basic-typeahead__selectable-list li, [role="option"]').first();
-          if ((await opt.count()) > 0) await opt.click().catch(() => {});
         }
       }
 

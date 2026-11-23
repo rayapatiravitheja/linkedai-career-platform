@@ -3,6 +3,8 @@
 //  LinkedIn Networking & Recruiter CRM Outreach Engine
 // ================================================================
 
+const path = require('path');
+const config = require('../config');
 const { getBrowserAndPage, delay } = require('./linkedinAuth');
 const { generateConnectionNote } = require('./aiService');
 const { saveLead, logTaskEvent, logActivity, db } = require('../firebase/admin');
@@ -283,10 +285,18 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
     await delay(1500, 2500);
 
     // 2. Check if a connection modal dialog appeared
-    const modalDialog = page.locator('div[role="dialog"]:visible, .artdeco-modal:visible').first();
+    const modalDialog = page.locator(':is(dialog, [role="dialog"], .artdeco-modal, div:has(> [data-testid="dialog-content"])):visible').first();
     const hasModal = (await modalDialog.count()) > 0;
 
     if (hasModal) {
+      // Check for weekly invitation limit reached
+      const modalText = await modalDialog.innerText().catch(() => '');
+      if (/limit reached|reached the weekly/i.test(modalText)) {
+        result.message = 'Weekly connection invitation limit reached on LinkedIn.';
+        if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
+        return result;
+      }
+
       // Check if recipient requires email address verification to connect
       const emailInput = modalDialog.locator('input[type="email"], input[name="email"], input#email').first();
       if ((await emailInput.count()) > 0) {
@@ -295,23 +305,39 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
         return result;
       }
 
+      // If "How do you know" selector is present, choose "Other" or first available option
+      const relationshipRadio = modalDialog.locator('input[type="radio"], [role="radio"], label:has-text("Other"), label:has-text("We\'ve done business together")').first();
+      if ((await relationshipRadio.count()) > 0) {
+        await relationshipRadio.click().catch(() => {});
+        await delay(500, 1000);
+        const nextRelBtn = modalDialog.locator('button:has-text("Connect"):visible, button:has-text("Next"):visible, button.artdeco-button--primary:visible').first();
+        if ((await nextRelBtn.count()) > 0) {
+          await nextRelBtn.click().catch(() => {});
+          await delay(1200, 2000);
+        }
+      }
+
       // If a personalized note is provided
       if (note && note.trim().length > 0) {
-        const addNoteBtn = modalDialog.locator('button[aria-label*="Add a note" i], button:has-text("Add a note")').first();
+        const addNoteBtn = modalDialog.locator(':is(button, a, div[role="button"]):has-text("Add a note")').first();
         if ((await addNoteBtn.count()) > 0) {
           await addNoteBtn.click();
-          await delay(800, 1500);
+          await delay(1000, 1800);
 
-          const textarea = modalDialog.locator('textarea[name="message"], textarea#custom-message, textarea').first();
-          if ((await textarea.count()) > 0) {
-            await textarea.fill(note.slice(0, 300));
+          // Modern LinkedIn uses Tiptap ProseMirror contenteditable editor, fallback to textarea
+          const editor = modalDialog.locator('div.tiptap.ProseMirror, div[role="textbox"][contenteditable="true"], textarea').first();
+          if ((await editor.count()) > 0) {
+            await editor.click();
+            await delay(400, 800);
+            // Modern LinkedIn connection notes are capped at 200 characters
+            await page.keyboard.insertText(note.slice(0, 200));
             await delay(1000, 1800);
           }
         }
       }
 
       // Locate send button inside the modal
-      let sendBtn = modalDialog.locator('button[aria-label*="Send invitation" i], button[aria-label*="Send now" i], button:has-text("Send"), button:has-text("Send without a note")').first();
+      let sendBtn = modalDialog.locator('button:has-text("Send"):visible, button[aria-label*="Send invitation" i], button[aria-label*="Send now" i]').first();
       
       // If no note was provided, prefer "Send without a note" button if present
       if (!note || note.trim().length === 0) {
@@ -322,11 +348,18 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
       }
 
       if ((await sendBtn.count()) > 0) {
+        // Ensure button is not disabled
+        let isSendDisabled = await sendBtn.isDisabled().catch(() => false);
+        if (isSendDisabled) {
+          await delay(800, 1500);
+        }
         await sendBtn.click();
         await delay(2500, 4000);
         result.success = true;
         result.message = 'Connection invitation sent successfully!';
       } else {
+        const debugShot = path.join(config.SCREENSHOTS_DIR || 'server/storage/screenshots', `connect_debug_${Date.now()}.png`);
+        await page.screenshot({ path: debugShot }).catch(() => {});
         result.message = 'Could not find Send button in modal.';
         if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
         return result;

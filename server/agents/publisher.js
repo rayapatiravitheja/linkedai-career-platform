@@ -130,8 +130,9 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
 
     // 5. Click the "Post" button (scoped strictly to visible modal/container)
     const postBtn = page.locator(
-      ':is(div.share-box-modal, div:has(div.tiptap.ProseMirror), div.share-creation-state, div[role="dialog"]) button:has-text("Post"):visible, ' +
+      ':is(dialog, [role="dialog"], div.share-box-modal, div.share-creation-state, div:has(div.tiptap.ProseMirror)) button:has-text("Post"):visible, ' +
       'button.share-actions__primary-action:visible, ' +
+      'button.artdeco-button--primary:has-text("Post"):visible, ' +
       'button:has-text("Post"):visible'
     ).first();
 

@@ -276,6 +276,7 @@ agentRegistry.register('MANUAL_LOGIN', new AuthAgent());
 agentRegistry.register('INTERACTIVE_AUTH', new AuthAgent());
 
 module.exports = {
+  launchBrowserSafe,
   hasSession,
   getSessionHealth,
   interactiveLogin,
