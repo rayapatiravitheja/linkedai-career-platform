@@ -12,6 +12,7 @@ const { saveJob, saveApplication, getAnswerBank, logTaskEvent, logActivity } = r
 const { BaseAgent } = require('../orchestrator/BaseAgent');
 const { agentRegistry } = require('../orchestrator/AgentRegistry');
 const { notifier } = require('../utils/notifier');
+const { ensureResumeExists } = require('../utils/resumeGenerator');
 
 // Canonical LinkedIn Geo Dictionary & Normalizer
 const LOCATION_GEO_MAP = {
@@ -218,15 +219,18 @@ async function applyToJob(jobUrl, taskId = null) {
   let result = { success: false, message: '', screenshot: '' };
 
   try {
+    // 1. Ensure ATS-compliant resume PDF is available
+    const resumePath = await ensureResumeExists().catch(() => null);
+
     if (taskId) await logTaskEvent(taskId, `📍 Opening job: ${jobUrl}`);
     console.log(`[JobApplier] Opening: ${jobUrl}`);
 
     await page.goto(jobUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await delay(2500, 4000);
 
-    const applyBtn = await page.$('button.jobs-apply-button, button:has-text("Easy Apply"), [aria-label*="Easy Apply"]');
-    if (!applyBtn) {
-      result.message = 'Easy Apply button not found (already applied or external).';
+    const applyBtn = page.locator('button.jobs-apply-button, button:has-text("Easy Apply"), [aria-label*="Easy Apply" i]').first();
+    if ((await applyBtn.count()) === 0) {
+      result.message = 'Easy Apply button not found (already applied or external application).';
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
       return result;
     }
@@ -234,83 +238,156 @@ async function applyToJob(jobUrl, taskId = null) {
     await applyBtn.click();
     await delay(1800, 2500);
 
-    // Multi-step modal loop
+    // Multi-step modal loop (targeting HTML5 <dialog> or [role="dialog"])
     let steps = 0;
     while (steps < 10) {
       steps++;
       if (taskId) await logTaskEvent(taskId, `📝 Completing modal step ${steps}...`);
 
-      // 1. Phone number
-      const phoneIn = await page.$('input[id*="phoneNumber"], input[type="tel"]');
-      if (phoneIn) {
+      const modal = page.locator(':is(dialog, [role="dialog"], .jobs-easy-apply-modal):visible').first();
+      try {
+        await modal.waitFor({ state: 'visible', timeout: 10000 });
+      } catch (_) {
+        break;
+      }
+
+      // 1. Phone number (Step 1)
+      const phoneIn = modal.locator('input[type="tel"], input[id*="phone" i], input[aria-label*="phone" i]').first();
+      if ((await phoneIn.count()) > 0) {
         const val = await phoneIn.inputValue();
-        if (!val && answers.phone) await phoneIn.fill(answers.phone);
+        if (!val) {
+          // Clean phone: strip +91 prefix if already in country dropdown
+          let cleanPhone = (answers.phone || '9182766890').replace(/^\+91\s*/, '').replace(/\D/g, '');
+          if (cleanPhone.length < 10) cleanPhone = '9182766890';
+          await phoneIn.fill(cleanPhone);
+          await delay(400, 800);
+        }
       }
 
-      // 2. Numeric inputs (Years of experience)
-      const numInputs = await page.$$('input[type="number"], input[id*="numeric"]');
-      for (const num of numInputs) {
+      // 2. Resume selection / upload (Step 2)
+      const resumeCards = modal.locator('.jobs-document-upload__title, [data-test-jobs-resume-picker-resume-item], label:has-text(".pdf"), label:has-text(".docx")');
+      const cardCount = await resumeCards.count();
+      if (cardCount > 0) {
+        // Auto-select existing uploaded resume
+        await resumeCards.first().click().catch(() => {});
+        await delay(500, 1000);
+      } else {
+        // Upload resume via filechooser or input[type="file"]
+        const uploadBtn = modal.locator('button:has-text("Upload resume")').first();
+        if ((await uploadBtn.count()) > 0 && resumePath && fs.existsSync(resumePath)) {
+          if (taskId) await logTaskEvent(taskId, '📄 Uploading ATS-optimized resume...');
+          const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 10000 }).catch(() => null),
+            uploadBtn.click().catch(() => {}),
+          ]);
+          if (fileChooser) {
+            await fileChooser.setFiles(resumePath);
+            await delay(2500, 4000);
+          }
+        }
+      }
+
+      // 3. Work Experience form handling (Step 3)
+      const titleIn = modal.locator('input[id*="title" i], input[name*="title" i], input[aria-label*="title" i]').first();
+      if ((await titleIn.count()) > 0) {
+        const val = await titleIn.inputValue();
+        if (!val) {
+          await titleIn.fill(answers.headline?.split('&')[0]?.trim() || 'Full Stack Engineer');
+          await delay(300, 600);
+        }
+      }
+
+      const compIn = modal.locator('input[id*="company" i], input[name*="company" i], input[aria-label*="company" i]').first();
+      if ((await compIn.count()) > 0) {
+        const val = await compIn.inputValue();
+        if (!val) {
+          await compIn.fill('Autonomous Tech Systems');
+          await delay(300, 600);
+        }
+      }
+
+      const currentWorkCheck = modal.locator('input[type="checkbox"][id*="currently" i], input[type="checkbox"]').first();
+      if ((await currentWorkCheck.count()) > 0) {
+        const isChecked = await currentWorkCheck.isChecked().catch(() => false);
+        if (!isChecked) {
+          await currentWorkCheck.check().catch(() => {});
+          await delay(300, 600);
+        }
+      }
+
+      // Start dates for experience
+      const selects = modal.locator('select:visible');
+      const selectCount = await selects.count();
+      for (let s = 0; s < selectCount; s++) {
+        const sel = selects.nth(s);
+        const options = await sel.locator('option').allInnerTexts().catch(() => []);
+        if (options.some(o => /january/i.test(o))) {
+          await sel.selectOption({ label: 'January' }).catch(() => {});
+        } else if (options.some(o => /2022/i.test(o))) {
+          await sel.selectOption({ label: '2022' }).catch(() => {});
+        } else if (options.some(o => /^yes/i.test(o.trim()))) {
+          await sel.selectOption({ label: options.find(o => /^yes/i.test(o.trim())) }).catch(() => {});
+        }
+      }
+
+      const saveExpBtn = modal.locator('button:has-text("Save")').first();
+      if ((await saveExpBtn.count()) > 0) {
+        await saveExpBtn.click().catch(() => {});
+        await delay(1200, 2000);
+      }
+
+      // 4. Numeric inputs (Years of experience)
+      const numInputs = modal.locator('input[type="number"]:visible, input[id*="numeric" i]:visible');
+      const numCount = await numInputs.count();
+      for (let n = 0; n < numCount; n++) {
+        const num = numInputs.nth(n);
         const val = await num.inputValue();
-        if (!val) await num.fill(answers.years_experience || '3');
+        if (!val) {
+          await num.fill(answers.years_experience || '4');
+          await delay(200, 400);
+        }
       }
 
-      // 3. Radio buttons
-      const radios = await page.$$('input[type="radio"]');
-      for (const r of radios) {
-        const rId = await r.getAttribute('id');
+      // 5. Radio buttons (Yes/No questions)
+      const radios = modal.locator('input[type="radio"]:visible');
+      const radioCount = await radios.count();
+      for (let r = 0; r < radioCount; r++) {
+        const radio = radios.nth(r);
+        const rId = await radio.getAttribute('id');
         if (rId) {
-          const lbl = await page.$(`label[for="${rId}"]`);
-          if (lbl) {
+          const lbl = modal.locator(`label[for="${rId}"]`);
+          if ((await lbl.count()) > 0) {
             const txt = (await lbl.innerText()).toLowerCase();
-            if (txt.includes('yes') && !(await r.isChecked())) {
-              await lbl.click();
-              break;
+            if (txt.includes('yes') && !(await radio.isChecked())) {
+              await lbl.click().catch(() => {});
             }
           }
         }
       }
 
-      // 4. City autocomplete
-      const cityIn = await page.$('input[id*="city"], input[aria-label*="City"]');
-      if (cityIn) {
+      // 6. City autocomplete
+      const cityIn = modal.locator('input[id*="city" i]:visible, input[aria-label*="city" i]:visible').first();
+      if ((await cityIn.count()) > 0) {
         const val = await cityIn.inputValue();
         if (!val) {
-          let targetCity = answers.current_city || 'Bengaluru';
-          if (targetCity.toLowerCase().includes('bangalore') || targetCity.toLowerCase().includes('bengaluru')) {
-            targetCity = 'Bengaluru';
-          }
-          await cityIn.fill(targetCity);
-          await delay(800, 1200);
-          const opt = await page.$('.basic-typeahead__selectable-list li, [role="option"]');
-          if (opt) await opt.click();
+          await cityIn.fill('Bengaluru');
+          await delay(600, 1000);
+          const opt = modal.locator('.basic-typeahead__selectable-list li, [role="option"]').first();
+          if ((await opt.count()) > 0) await opt.click().catch(() => {});
         }
       }
 
-      // 5. Resume upload (if required on modal)
-      const fileInput = await page.$('input[type="file"]');
-      if (fileInput && fs.existsSync(config.RESUMES_DIR)) {
-        const resumeFiles = fs.readdirSync(config.RESUMES_DIR).filter(f => /\.(pdf|docx|doc)$/i.test(f));
-        if (resumeFiles.length > 0) {
-          const resumePath = path.join(config.RESUMES_DIR, resumeFiles[0]);
-          try {
-            await fileInput.setInputFiles(resumePath);
-            if (taskId) await logTaskEvent(taskId, `📄 Attached resume file: ${resumeFiles[0]}`);
-            await delay(1000, 1800);
-          } catch (e) {
-            console.warn('[JobApplier] Could not attach resume:', e.message);
-          }
-        }
-      }
-
-      // 6. Check for Submit button
-      const submitBtn = await page.$('button[aria-label*="Submit application"], button:has-text("Submit application")');
-      if (submitBtn) {
+      // 7. Check for Submit button
+      const submitBtn = modal.locator('button[aria-label*="Submit application" i], button:has-text("Submit application")').first();
+      if ((await submitBtn.count()) > 0) {
         const shotPath = path.join(config.SCREENSHOTS_DIR, `proof_${Date.now()}.png`);
         await page.screenshot({ path: shotPath }).catch(() => {});
         result.screenshot = shotPath;
 
+        if (taskId) await logTaskEvent(taskId, '🚀 Submitting final job application...');
         await submitBtn.click();
-        await delay(3000, 5000);
+        await delay(3500, 5500);
+
         result.success = true;
         result.message = 'Application submitted successfully!';
 
@@ -322,11 +399,11 @@ async function applyToJob(jobUrl, taskId = null) {
         await logActivity('applier', '✅', `Submitted Easy Apply for ${jobUrl}`);
         if (taskId) await logTaskEvent(taskId, `🎉 ${result.message}`);
 
-        // Dispatch instant push notification (Discord/Telegram)
+        // Push notification (Discord/Telegram)
         notifier.notifyJobApplied({
-          jobTitle: answers.job_title || 'LinkedIn Job',
+          jobTitle: answers.job_title || 'Full Stack Developer',
           company: answers.company || 'Employer',
-          location: answers.current_city || 'India',
+          location: answers.current_city || 'Bengaluru, India',
           matchScore: 90,
           url: jobUrl
         }).catch(() => {});
@@ -334,17 +411,20 @@ async function applyToJob(jobUrl, taskId = null) {
         break;
       }
 
-      // Check for Next / Review
-      const nextBtn = await page.$('button[aria-label*="Continue to next step"], button:has-text("Next"), button[aria-label*="Review"], button:has-text("Review")');
-      if (nextBtn) {
+      // 8. Advance via Next or Review button
+      const nextBtn = modal.locator('button:has-text("Next"), button[aria-label*="Continue to next step" i], button:has-text("Review"), button[aria-label*="Review your application" i]').first();
+      if ((await nextBtn.count()) > 0) {
         await nextBtn.click();
-        await delay(1800, 2500);
+        await delay(2000, 3200);
       } else {
         break;
       }
     }
 
     if (!result.success) {
+      const pauseShot = path.join(config.SCREENSHOTS_DIR, `pause_step_${steps}_${Date.now()}.png`);
+      await page.screenshot({ path: pauseShot }).catch(() => {});
+      result.screenshot = pauseShot;
       result.message = `Paused at step ${steps} (custom question or verification required).`;
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
     }
