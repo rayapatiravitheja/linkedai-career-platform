@@ -178,19 +178,20 @@ app.post('/api/resume/parse', upload.single('resume'), async (req, res) => {
 // 3. Tailor Cover Letter with Gemini
 app.post('/api/cover-letter/generate', async (req, res) => {
   try {
-    const { candidateName, candidateBackground, jobTitle, company, jobDescription, tone } = req.body;
+    const { candidateName, candidateBackground, jobTitle, company, jobDescription, tone, formatStyle } = req.body;
     if (!jobTitle || !company) {
       return res.status(400).json({ error: 'Job title and company are required.' });
     }
 
-    console.log(`🤖 [Gemini] Tailoring cover letter for ${jobTitle} at ${company}...`);
+    console.log(`🤖 [Gemini] Tailoring cover letter for ${jobTitle} at ${company} (Tone: ${tone || 'default'}, Format: ${formatStyle || 'default'})...`);
     const result = await tailorCoverLetter({
       candidateName,
       candidateBackground,
       jobTitle,
       company,
       jobDescription,
-      tone
+      tone,
+      formatStyle
     });
 
     res.json({ success: true, ...result });

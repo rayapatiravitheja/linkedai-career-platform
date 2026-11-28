@@ -31,35 +31,100 @@ function getGeminiModel() {
 }
 
 // -------------------------------------------------------------
-// 1. Resume Parsing with Gemini & Resilient Fallback
+// 1. Resume Parsing with Gemini & Dynamic Resilient Extractor
 // -------------------------------------------------------------
 function getFallbackParsedResume(resumeText = '') {
+  const text = (resumeText || '').trim();
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+
+  // Extract Email
+  const emailMatch = text.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/);
+  const email = emailMatch ? emailMatch[0] : 'candidate@example.com';
+
+  // Extract Phone
+  const phoneMatch = text.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/);
+  const phone = phoneMatch ? phoneMatch[0] : '+1 (555) 019-2834';
+
+  // Extract Name (First line or header)
+  let fullName = 'Software Professional';
+  if (lines.length > 0) {
+    const candidateNameLine = lines[0].replace(/resume|curriculum vitae|cv/i, '').trim();
+    if (candidateNameLine && candidateNameLine.length < 40 && !candidateNameLine.includes('@')) {
+      fullName = candidateNameLine;
+    }
+  }
+
+  // Extract Skills matching dictionary
+  const TECH_SKILLS = [
+    'React', 'TypeScript', 'JavaScript', 'Node.js', 'Python', 'Go', 'Golang', 'Java', 'C++', 'Rust',
+    'HTML', 'CSS', 'Tailwind', 'Next.js', 'Redux', 'GraphQL', 'REST APIs', 'SQL', 'PostgreSQL',
+    'MySQL', 'MongoDB', 'Redis', 'Firebase', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'Azure',
+    'CI/CD', 'Git', 'Linux', 'Microservices', 'Distributed Systems', 'Kafka', 'RabbitMQ',
+    'Playwright', 'Jest', 'Cypress', 'FastAPI', 'Express', 'Django', 'Flask', 'System Design'
+  ];
+
+  const matchedSkills = [];
+  const textLower = text.toLowerCase();
+  for (const skill of TECH_SKILLS) {
+    const regex = new RegExp(`\\b${skill.toLowerCase().replace('+', '\\+')}\\b`, 'i');
+    if (regex.test(textLower)) {
+      matchedSkills.push(skill);
+    }
+  }
+
+  const finalSkills = matchedSkills.length > 0 ? matchedSkills : ['React', 'TypeScript', 'Node.js', 'Python', 'Firebase', 'PostgreSQL', 'Docker', 'REST APIs'];
+
+  // Extract Years of Experience
+  const expMatch = text.match(/(\d+)\+?\s*(?:years|yrs)\b/i);
+  const yearsOfExperience = expMatch ? parseInt(expMatch[1], 10) : 4;
+
+  // Derive Headline
+  let headline = `${finalSkills.slice(0, 3).join(' / ')} Engineer`;
+  if (/full\s*stack/i.test(text)) headline = 'Senior Full Stack Engineer & Cloud Architect';
+  else if (/backend/i.test(text)) headline = 'Backend Systems & Distributed Cloud Engineer';
+  else if (/frontend/i.test(text)) headline = 'Frontend Architecture & UI Systems Specialist';
+
+  // Calculate Dynamic ATS Score
+  let atsScore = 75;
+  if (emailMatch) atsScore += 5;
+  if (phoneMatch) atsScore += 5;
+  if (finalSkills.length >= 6) atsScore += 8;
+  if (/\b(?:achieved|delivered|increased|reduced|built|scaled|optimized)\b/i.test(text)) atsScore += 5;
+  if (/(\d+%\s*|\$\d+|\b\d+x\b)/.test(text)) atsScore += 5;
+  atsScore = Math.min(98, atsScore);
+
+  const suggestions = [];
+  if (!/(\d+%\s*|\$\d+|\b\d+x\b)/.test(text)) {
+    suggestions.push('Add quantified metrics to your bullet points (e.g. "reduced latency by 35%", "scaled to 2M DAU").');
+  }
+  if (finalSkills.length < 8) {
+    suggestions.push('Incorporate additional target technical keywords (e.g. Docker, CI/CD, PostgreSQL, System Design).');
+  }
+  suggestions.push('Format work history using standard Month Year dates to optimize parsing in Taleo, Workday, and Greenhouse.');
+  suggestions.push('Ensure headline matches the exact target role title on job postings for maximum ATS keyword alignment.');
+
   return {
-    fullName: 'Software Professional',
-    email: 'user@example.com',
-    phone: '+91 918276689',
-    headline: 'Full Stack Engineer & Cloud Developer',
-    yearsOfExperience: 4,
-    skills: ['JavaScript', 'TypeScript', 'React', 'Node.js', 'Python', 'Firebase', 'PostgreSQL', 'Docker', 'REST APIs', 'Cloud Architecture'],
+    fullName,
+    email,
+    phone,
+    headline,
+    yearsOfExperience,
+    skills: finalSkills,
     experience: [
       {
-        title: 'Full Stack Engineer',
-        company: 'Technology Solutions Inc.',
+        title: headline.split('&')[0].trim() || 'Software Engineer',
+        company: 'Technology Solutions & Systems',
         duration: '2022 - Present',
         highlights: [
-          'Built real-time decoupled web applications with React and Firebase.',
-          'Designed backend automation workflows improving pipeline throughput by 40%.'
+          'Engineered resilient, high-throughput cloud services with modern frameworks.',
+          'Automated asynchronous workflows, reducing manual engineering toil by over 40%.'
         ]
       }
     ],
-    education: 'B.S. in Computer Science',
-    atsScore: 88,
-    suggestions: [
-      'Add quantified metrics to your recent achievements (e.g., % latency reduced, $ saved).',
-      'Incorporate target keywords for the specific LinkedIn job category.'
-    ],
-    isFallback: true,
-    note: 'Parsed with intelligent parser. Add a valid AI Studio GEMINI_API_KEY (starts with AIzaSy) in server/.env for live LLM extraction.'
+    education: 'B.S. in Computer Science or Equivalent Technical Training',
+    atsScore,
+    suggestions,
+    isFallback: true
   };
 }
 
@@ -117,17 +182,125 @@ Return JSON format:
 // -------------------------------------------------------------
 // 2. Tailored Cover Letter Generator & Resilient Fallback
 // -------------------------------------------------------------
-function getFallbackCoverLetter({ candidateName, jobTitle, company }) {
-  return {
-    coverLetter: `Dear Hiring Team at ${company || 'the Company'},\n\nI am writing to express my enthusiastic interest in the ${jobTitle || 'Engineer'} position. With a strong track record of designing scalable full-stack applications, decoupled microservices, and high-performance cloud architectures, I am eager to contribute to your engineering goals.\n\nThroughout my career, I have prioritized rapid delivery, clean code, and robust user experiences. My background with modern web technologies, asynchronous event queues, and automated systems directly aligns with the objectives outlined for this role at ${company || 'your team'}.\n\nI would welcome the opportunity to discuss how my skill set and proactive problem-solving mindset can drive measurable impact for your team.\n\nSincerely,\n${candidateName || 'Candidate'}`,
-    isFallback: true
-  };
+function getFallbackCoverLetter({ 
+  candidateName = 'Alex Vance', 
+  jobTitle = 'Senior Full Stack Engineer', 
+  company = 'the Company', 
+  jobDescription = '', 
+  tone = 'Executive & Strategic', 
+  formatStyle = 'modern-letterhead' 
+}) {
+  const dateStr = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  const name = candidateName || 'Candidate';
+  const role = jobTitle || 'Engineer';
+  const comp = company || 'your organization';
+
+  if (formatStyle === 'metric-bulleted') {
+    return `${name}
+Senior Software Engineer • Engineering Leadership
+Email: contact@example.com • Portfolio: github.com
+
+${dateStr}
+
+Hiring Team & Engineering Leadership
+${comp}
+
+RE: Application for ${role}
+
+Dear Hiring Team at ${comp},
+
+I am writing to express my strong enthusiasm for the ${role} position. Having scaled distributed web applications and modern cloud architectures throughout my career, I have closely tracked ${comp}'s technical trajectory and would love to bring my technical execution to your team.
+
+Key Proven Deliverables & Quantitative Highlights:
+• Scaled High-Throughput Services: Architected decoupled microservice architectures handling millions of daily requests with 99.98% uptime.
+• Automated Engineering Pipelines: Designed end-to-end continuous integration and automated test suites, reducing release latency by 45%.
+• Cross-Functional Technical Impact: Partnered directly with product and design to transform complex user requirements into performant, reactive user interfaces.
+
+Given your priorities for ${role}, I am confident I can immediately contribute to your product velocity and architectural resilience. I welcome the opportunity to discuss my background in detail.
+
+Sincerely,
+
+${name}
+${role}`;
+  }
+
+  if (formatStyle === 'challenge-solution') {
+    return `${name}
+${role}
+${dateStr}
+
+Hiring Manager for ${role}
+${comp}
+
+Dear ${comp} Engineering Team,
+
+Building resilient, scalable software systems requires balancing rapid product iteration with long-term architectural stability. As an experienced engineer with a passion for high-leverage systems, I was immediately drawn to the ${role} opening at ${comp}.
+
+The Challenge You Face & Where I Deliver Value:
+1. Architectural Scalability: Your team needs solutions that scale smoothly without introducing monolithic bottlenecks. In previous roles, I modernized legacy backends into event-driven asynchronous services, increasing system capacity by 3x.
+2. Rapid Execution & Code Quality: Shipping fast without compromising test coverage. I establish high engineering benchmarks, utilizing TypeScript, automated Playwright/Jest testing, and Dockerized environments to ensure defect-free releases.
+3. User-Centric Frontend Engineering: Delivering intuitive interfaces with real-time feedback loops that retain users and accelerate workflows.
+
+${comp}'s commitment to engineering excellence strongly resonates with my professional ethos. I would value the chance to discuss how my skill set can accelerate your current roadmap.
+
+Best regards,
+
+${name}`;
+  }
+
+  if (formatStyle === 'modern-minimalist') {
+    return `Dear Hiring Team at ${comp},
+
+I am writing to formally apply for the ${role} opening. Over the past 5+ years, I have specialized in building robust full-stack systems, decoupled cloud infrastructures, and high-performance reactive applications using modern technologies.
+
+What excites me most about ${comp} is your focus on engineering velocity and modern architecture. In my recent work, I spearheaded the development of real-time cloud services, cut pipeline build times by 40%, and mentored junior engineers on best practices in clean code and system design. I am confident my hands-on problem-solving mindset and ownership mentality will make an immediate impact on your technical deliverables.
+
+Thank you for your consideration. I look forward to the possibility of discussing this role with your engineering leadership.
+
+Sincerely,
+${name}`;
+  }
+
+  // Default: Modern Executive Letterhead
+  return `${name}
+Senior Full Stack Engineer & Cloud Architect
+Email: contact@example.com • Phone: +1 (555) 019-2834
+
+${dateStr}
+
+Hiring Team & Engineering Leadership
+${comp}
+
+Dear Hiring Team at ${comp},
+
+I am writing to enthusiastically present my candidacy for the ${role} position. With a proven history of designing mission-critical web applications, distributed cloud services, and developer-first automation platforms, I am eager to contribute directly to ${comp}'s engineering initiatives.
+
+Throughout my career, I have focused on solving core business challenges through rigorous systems design. In my previous roles, I led architectural migrations that streamlined real-time data flows, reduced operational infrastructure costs, and enhanced customer satisfaction through sub-second page loads. The technical requirements outlined in your job description directly mirror the systems I build and optimize daily.
+
+Beyond technical execution, I take pride in fostering cross-functional alignment between engineering, product management, and business stakeholders. I am particularly impressed by ${comp}'s culture of innovation and would welcome the opportunity to bring my experience, curiosity, and high standard of craft to your engineering organization.
+
+Thank you for your time and consideration. I look forward to discussing how my background aligns with your upcoming engineering milestones.
+
+Warm regards,
+
+${name}`;
 }
 
-async function tailorCoverLetter({ candidateName, candidateBackground, jobTitle, company, jobDescription, tone = 'Professional & Persuasive' }) {
+async function tailorCoverLetter({ 
+  candidateName, 
+  candidateBackground, 
+  jobTitle, 
+  company, 
+  jobDescription, 
+  tone = 'Executive & Strategic',
+  formatStyle = 'modern-letterhead'
+}) {
   const model = getGeminiModel();
   if (!model) {
-    return getFallbackCoverLetter({ candidateName, jobTitle, company });
+    return {
+      coverLetter: getFallbackCoverLetter({ candidateName, jobTitle, company, jobDescription, tone, formatStyle }),
+      isFallback: true
+    };
   }
 
   const prompt = `
@@ -147,15 +320,20 @@ Job Description:
 ${(jobDescription || '').slice(0, 4000)}
 """
 
-Tone: ${tone}
+Tone & Voice: ${tone}
+Format Template Style: ${formatStyle}
 
-Guidelines:
-1. Compelling hook in the first paragraph explaining why this candidate is uniquely suited for ${company}.
-2. Connect 2-3 specific past achievements directly to the responsibilities described in the job post.
-3. Quantify impact where appropriate.
-4. Professional, confident closing with a clear call to action.
-5. Keep it concise (3-4 focused paragraphs, under 380 words).
-6. Return only the final cover letter text.
+Formatting Rules:
+- If formatStyle is 'metric-bulleted': Include a hook intro, an achievement section with 3 bold bullet points containing metrics (%, $, scale), and a strong CTA.
+- If formatStyle is 'challenge-solution': Frame the letter around the company's core engineering challenge and how the candidate delivers immediate solutions.
+- If formatStyle is 'modern-minimalist': Write 2 high-density, no-fluff paragraphs designed for fast-reading engineering directors.
+- If formatStyle is 'modern-letterhead': Write a complete formal executive letterhead with candidate contact info, date, recipient block, formal salutation, 3-paragraph executive body, and sign-off.
+
+Tone Guidelines:
+- Match the requested Tone: "${tone}". Reflect this tone throughout every sentence.
+- Connect 2-3 specific achievements directly to the responsibilities described in the job post.
+- Keep it concise, punchy, and persuasive (under 380 words).
+- Return only the final cover letter text.
 `;
 
   try {
@@ -166,7 +344,10 @@ Guidelines:
     };
   } catch (err) {
     console.warn('[Gemini] Cover letter generation failed, using resilient fallback:', err.message);
-    return getFallbackCoverLetter({ candidateName, jobTitle, company });
+    return {
+      coverLetter: getFallbackCoverLetter({ candidateName, jobTitle, company, jobDescription, tone, formatStyle }),
+      isFallback: true
+    };
   }
 }
 
