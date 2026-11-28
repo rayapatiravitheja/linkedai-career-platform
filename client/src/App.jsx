@@ -88,88 +88,108 @@ export default function App() {
     }
   };
 
+  const handleTabChange = (newTab) => {
+    if (newTab === 'mock-interview') {
+      try {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } catch (_) {}
+    } else if (document.fullscreenElement) {
+      try {
+        document.exitFullscreen().catch(() => {});
+      } catch (_) {}
+    }
+    setActiveTab(newTab);
+  };
+
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
-      {/* Sidebar Navigation */}
-      <Sidebar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        stats={{
-          jobsCount: jobs.length,
-          appsCount: applications.length,
-          leadsCount: leads.length,
-        }}
-      />
+      {/* Strict Full-Screen Mock Interview Mode */}
+      {activeTab === 'mock-interview' ? (
+        <div className="fixed inset-0 z-50 bg-slate-950 text-slate-100 overflow-y-auto">
+          <MockInterview onExit={() => handleTabChange('dashboard')} />
+        </div>
+      ) : (
+        <>
+          {/* Sidebar Navigation */}
+          <Sidebar
+            activeTab={activeTab}
+            setActiveTab={handleTabChange}
+            stats={{
+              jobsCount: jobs.length,
+              appsCount: applications.length,
+              leadsCount: leads.length,
+            }}
+          />
 
-      {/* Main App Container */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top Header Bar */}
-        <Topbar
-          activeTab={activeTab}
-          tasks={tasks}
-          onOpenTerminal={() => setIsTerminalOpen(true)}
-          onTriggerAuth={handleTriggerAuth}
-        />
-
-        {/* Scrollable Main Content Area */}
-        <main className="flex-1 overflow-y-auto p-8 relative">
-          {activeTab === 'dashboard' && (
-            <Dashboard
-              jobs={jobs}
-              applications={applications}
-              leads={leads}
-              posts={posts}
+          {/* Main App Container */}
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+            {/* Top Header Bar */}
+            <Topbar
+              activeTab={activeTab}
               tasks={tasks}
-              onNavigate={setActiveTab}
               onOpenTerminal={() => setIsTerminalOpen(true)}
-              onTriggerScout={handleTriggerScout}
+              onTriggerAuth={handleTriggerAuth}
             />
-          )}
 
-          {activeTab === 'jobs' && (
-            <JobSearch
-              jobs={jobs}
-              applications={applications}
-              onOpenTerminal={() => setIsTerminalOpen(true)}
-            />
-          )}
+            {/* Scrollable Main Content Area */}
+            <main className="flex-1 overflow-y-auto p-8 relative">
+              {activeTab === 'dashboard' && (
+                <Dashboard
+                  jobs={jobs}
+                  applications={applications}
+                  leads={leads}
+                  posts={posts}
+                  tasks={tasks}
+                  onNavigate={handleTabChange}
+                  onOpenTerminal={() => setIsTerminalOpen(true)}
+                  onTriggerScout={handleTriggerScout}
+                />
+              )}
 
-          {activeTab === 'applications' && (
-            <Applications
-              applications={applications}
-            />
-          )}
+              {activeTab === 'jobs' && (
+                <JobSearch
+                  jobs={jobs}
+                  applications={applications}
+                  onOpenTerminal={() => setIsTerminalOpen(true)}
+                />
+              )}
 
-          {activeTab === 'mock-interview' && (
-            <MockInterview />
-          )}
+              {activeTab === 'applications' && (
+                <Applications
+                  applications={applications}
+                />
+              )}
 
-          {activeTab === 'resume-studio' && (
-            <ResumeStudio />
-          )}
+              {activeTab === 'resume-studio' && (
+                <ResumeStudio />
+              )}
 
-          {activeTab === 'networking' && (
-            <Networking
-              leads={leads}
-              onOpenTerminal={() => setIsTerminalOpen(true)}
-            />
-          )}
+              {activeTab === 'networking' && (
+                <Networking
+                  leads={leads}
+                  onOpenTerminal={() => setIsTerminalOpen(true)}
+                />
+              )}
 
-          {activeTab === 'content' && (
-            <ContentStudio
-              posts={posts}
-              onOpenTerminal={() => setIsTerminalOpen(true)}
-            />
-          )}
+              {activeTab === 'content' && (
+                <ContentStudio
+                  posts={posts}
+                  onOpenTerminal={() => setIsTerminalOpen(true)}
+                />
+              )}
 
-          {activeTab === 'settings' && (
-            <Settings
-              settings={settings}
-              onOpenTerminal={() => setIsTerminalOpen(true)}
-            />
-          )}
-        </main>
-      </div>
+              {activeTab === 'settings' && (
+                <Settings
+                  settings={settings}
+                  onOpenTerminal={() => setIsTerminalOpen(true)}
+                />
+              )}
+            </main>
+          </div>
+        </>
+      )}
 
       {/* Real-time Task Telemetry Terminal Drawer */}
       <TaskTerminal

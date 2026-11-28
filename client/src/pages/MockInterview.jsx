@@ -34,7 +34,10 @@ import {
   ListChecks,
   Upload,
   Lock,
-  Info
+  Info,
+  Maximize2,
+  Minimize2,
+  ArrowLeft
 } from 'lucide-react';
 import {
   generatePersonalizedQuestionsApi,
@@ -113,9 +116,34 @@ const SENIORITY_LEVELS = [
   'Engineering Manager / Tech Lead',
 ];
 
-export default function MockInterview() {
+export default function MockInterview({ onExit }) {
   // Stage & Navigation
   const [stage, setStage] = useState('setup'); // 'setup' | 'interview' | 'report' | 'history'
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(Boolean(document.fullscreenElement));
+
+  const enterStrictFullscreen = () => {
+    try {
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch (_) {}
+  };
+
+  const exitStrictFullscreen = () => {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   // Stage 1: Interview Setup & Resume + JD Context
   const [targetRole, setTargetRole] = useState(ROLES[0]);
@@ -248,6 +276,9 @@ export default function MockInterview() {
       alert('Please accept the microphone & recording privacy consent before starting a Voice Interview, or switch to Text Mode.');
       return;
     }
+
+    // Enforce native browser strict fullscreen on interview launch
+    enterStrictFullscreen();
 
     setIsStarting(true);
     setReport(null);
@@ -595,13 +626,40 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
   const currentQuestion = questions[activeIdx];
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Top Stage Navigation */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+    <div className="min-h-screen bg-slate-950 flex flex-col">
+      {/* Sticky Strict Full-Screen Studio Header */}
+      <header className="sticky top-0 z-40 bg-slate-950/90 backdrop-blur-xl border-b border-slate-800 px-6 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          {onExit && (
+            <button
+              type="button"
+              onClick={() => {
+                stopAllMedia();
+                exitStrictFullscreen();
+                onExit();
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-all cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Exit Studio</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center text-white shadow">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white leading-tight">AI Mock Interview Studio</h2>
+              <p className="text-[10px] text-slate-400">Distraction-Free Strict Full-Screen Environment</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Stage Navigation */}
         <div className="flex flex-wrap items-center bg-slate-900 p-1 rounded-xl border border-slate-800 gap-1">
           <button
             onClick={() => setStage('setup')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               stage === 'setup' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -610,7 +668,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           <button
             onClick={() => questions.length > 0 && setStage('interview')}
             disabled={questions.length === 0}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
               stage === 'interview' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -619,7 +677,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           <button
             onClick={() => report && setStage('report')}
             disabled={!report}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
               stage === 'report' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -630,7 +688,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               fetchInterviewSessionsApi().then(setSessionHistory).catch(() => {});
               setStage('history');
             }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               stage === 'history' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -639,11 +697,53 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Zod Validated • User-Scoped Privacy</span>
+        {/* Strict Fullscreen Controls */}
+        <div className="flex items-center gap-2">
+          {isNativeFullscreen ? (
+            <button
+              type="button"
+              onClick={exitStrictFullscreen}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+              title="Exit native browser fullscreen (Esc)"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>Strict Fullscreen Active</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={enterStrictFullscreen}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-[11px] font-semibold text-purple-300 cursor-pointer"
+              title="Lock browser into strict full screen"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Enter Strict Fullscreen</span>
+            </button>
+          )}
         </div>
-      </div>
+      </header>
+
+      {/* Strict Fullscreen Enforcement Notice during Active Interview */}
+      {stage === 'interview' && !isNativeFullscreen && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-6 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Strict Fullscreen Exited:</strong> For an authentic, distraction-free proctored interview experience, stay in native fullscreen mode.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={enterStrictFullscreen}
+            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
+          >
+            Restore Strict Fullscreen
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Container */}
+      <div className="flex-1 w-full max-w-7xl mx-auto p-6 sm:p-8 space-y-6">
 
       {/* ============================================================ */}
       {/* STAGE 1: INTERVIEW SETUP, RESUME+JD ANALYSIS & CONSENT       */}
@@ -1539,6 +1639,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
