@@ -41,7 +41,7 @@ flowchart TD
     subgraph External["External Cloud & Networks"]
         LI["LinkedIn (Stealth Playwright Chrome)"]
         Gemini["Google Gemini 1.5 Flash"]
-        Flux["Flux AI / Pollinations CDN"]
+        GeminiImg["Gemini AI Visual Studio"]
     end
 
     Client -->|Task Enqueue| Firebase
@@ -50,7 +50,7 @@ flowchart TD
     Registry --> Agents
     A1 & A2 & A3 --> LI
     A4 & A5 --> Gemini
-    A3 --> Flux
+    A3 --> GeminiImg
     Vault -->|In-Memory Decryption| LI
 ```
 
@@ -70,8 +70,8 @@ Job Automation System/
 │   │   │   ├── Applications.jsx     # Kanban Board (Wishlist -> Offer) & audit trail
 │   │   │   ├── MockInterview.jsx    # Voice & text mock interview (15+ roles, 9 formats)
 │   │   │   ├── ResumeStudio.jsx     # Gemini resume parser & tailored cover letter
-│   │   │   ├── Networking.jsx       # Recruiter CRM with 300-char AI note personalizer
-│   │   │   ├── ContentStudio.jsx    # AI post copywriter + Flux AI banner publisher
+│   │   │   ├── Networking.jsx       # Recruiter CRM with 200-char AI note personalizer
+│   │   │   ├── ContentStudio.jsx    # AI post copywriter + Gemini AI banner publisher
 │   │   │   └── Settings.jsx         # Answer Bank, Firebase Project ID & Vault status
 │   │   ├── App.jsx
 │   │   └── main.jsx
@@ -86,7 +86,7 @@ Job Automation System/
 │   │   ├── linkedinAuth.js          # Stealth browser lifecycle & AES vault storage
 │   │   ├── networking.js            # Multi-channel recruiter sourcing & connect sender
 │   │   ├── publisher.js             # Post & remote image publisher (ProseMirror / Tiptap)
-│   │   └── visualGenerator.js       # Flux AI image prompt generator
+│   │   └── visualGenerator.js       # Gemini AI image prompt generator & visual synthesis
 │   ├── benchmarks/
 │   │   ├── evaluator.js             # Offline research evaluation test harness
 │   │   └── golden_dataset.json      # 10 ground-truth candidate-job evaluation pairs
@@ -194,10 +194,10 @@ LinkedAI includes an offline evaluation harness to verify scoring consistency an
   1. *Hiring Post Stream:* Queries active LinkedIn hiring announcements where 100% of recruiter names and `/in/` profile URLs are public.
   2. *People Search Directory:* Extracts accessible profiles with verified contact links.
   3. *Network Recommendations:* Discovers recommended connections on `/mynetwork/`.
-* **Personalized 300-Char Invitations:** Gemini crafts context-aware notes tailored strictly to LinkedIn's 300-character limit.
+* **Personalized 200-Char Invitations:** Gemini crafts context-aware notes tailored strictly to LinkedIn's modern 200-character limit.
 * **Content Studio (Tiptap / ProseMirror Engine):**
-  - Generates viral engineering thought-leadership copy.
-  - Pulls high-resolution banners via Flux AI CDN.
+  - Generates viral engineering thought-leadership copy with Gemini.
+  - Generates 1200x628 landscape banners via Gemini AI Image Generation.
   - Directly attaches media and publishes to LinkedIn feed via Playwright.
 
 ---

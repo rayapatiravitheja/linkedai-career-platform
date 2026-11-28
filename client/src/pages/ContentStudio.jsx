@@ -11,9 +11,14 @@ import {
   ThumbsUp,
   MessageSquare,
   Repeat2,
-  Flame
+  Flame,
+  Wand2,
+  Layers,
+  Sliders,
+  ExternalLink,
+  ShieldCheck
 } from 'lucide-react';
-import { enqueueTask, saveJobToFirestore } from '../firebase/taskQueue';
+import { enqueueTask, generateGeminiImageApi, generatePostCopyApi } from '../firebase/taskQueue';
 
 const TONES = [
   'Visionary Thought Leadership',
@@ -22,45 +27,60 @@ const TONES = [
   'Personal Career & Growth Story',
 ];
 
+const VISUAL_STYLES = [
+  { id: 'isometric', label: '3D Isometric Tech', suffix: 'isometric 3D tech illustration, neon cyan and deep navy, clean glassmorphism, 8k render' },
+  { id: 'glassmorphism', label: 'Dark Glassmorphism', suffix: 'dark mode frosted glass UI elements, holographic gradients, glowing data streams, octane render' },
+  { id: 'minimalist', label: 'Minimalist Architectural', suffix: 'modern minimalist architectural systems design diagram, sleek geometric wireframe, studio lighting' },
+  { id: 'cyberpunk', label: 'Cybernetic Futuristic', suffix: 'futuristic high-tech cybernetic neural network, glowing electric purple and cyan circuits, cinematic lighting' },
+];
+
 export default function ContentStudio({ posts = [], onOpenTerminal }) {
   const [topic, setTopic] = useState('Why modern software engineers must master AI-assisted workflows in 2026');
   const [tone, setTone] = useState(TONES[0]);
+  const [visualStyle, setVisualStyle] = useState(VISUAL_STYLES[0].id);
   const [copy, setCopy] = useState(
     `Most developers think AI is here to replace them.\n\nHere's the harsh truth: AI won't replace engineers. But engineers using autonomous AI systems will replace those who don't.\n\nOver the last quarter, we automated:\n1. 80% of repetitive pipeline testing\n2. Real-time architecture diagramming\n3. Intelligent multi-modal documentation\n\nThe result? Our team spends 4x more time on high-leverage systems design and zero time writing boilerplate.\n\nAre you integrating AI agents into your development lifecycle yet?\n\n#SoftwareEngineering #ArtificialIntelligence #TechLeadership #CareerGrowth`
   );
   const [imageUrl, setImageUrl] = useState('https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&h=628&q=80');
+  const [geminiPrompt, setGeminiPrompt] = useState('Modern minimalist 3D tech illustration of autonomous AI workflows, isometric perspective, deep navy and electric cyan palette, 8k render');
   const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [generationEngine, setGenerationEngine] = useState('gemini-ai');
 
-  // Generate Image using Flux AI via Pollinations
-  const handleGenerateFluxImage = () => {
+  // Generate Image using Gemini Image Generation
+  const handleGenerateGeminiImage = async () => {
     setIsGeneratingImage(true);
-    const cleanPrompt = encodeURIComponent(`modern high-tech digital art representing ${topic}, 3d isometric neon glassmorphism banner, cinematic lighting, 8k resolution`);
-    const fluxUrl = `https://image.pollinations.ai/prompt/${cleanPrompt}?width=1200&height=628&model=flux&nologo=true&seed=${Math.floor(Math.random() * 1000000)}`;
+    const selectedStyleObj = VISUAL_STYLES.find(s => s.id === visualStyle) || VISUAL_STYLES[0];
+    const customizedPrompt = `Modern digital art representing ${topic}, ${selectedStyleObj.suffix}`;
     
-    const img = new Image();
-    img.src = fluxUrl;
-    img.onload = () => {
-      setImageUrl(fluxUrl);
+    try {
+      const result = await generateGeminiImageApi(topic, copy, customizedPrompt);
+      if (result && result.url) {
+        setImageUrl(result.url);
+        if (result.prompt) setGeminiPrompt(result.prompt);
+        if (result.engine) setGenerationEngine(result.engine);
+      }
+    } catch (err) {
+      console.error('Error generating Gemini image:', err);
+    } finally {
       setIsGeneratingImage(false);
-    };
-    img.onerror = () => {
-      // Fallback
-      setImageUrl(fluxUrl);
-      setIsGeneratingImage(false);
-    };
+    }
   };
 
-  // Generate AI Copy
-  const handleGenerateCopy = () => {
+  // Generate AI Copy using Gemini
+  const handleGenerateCopy = async () => {
     setIsGeneratingCopy(true);
-    setTimeout(() => {
-      setCopy(
-        `Breaking down the shift in high-performance engineering:\n\nTopic: ${topic}\nTone: ${tone}\n\n1. Stop building single-point monoliths\n2. Adopt real-time decoupled event queues\n3. Leverage autonomous agent loops for repetitive toil\n\nThe developers winning right now aren't typing faster—they are orchestrating smarter systems.\n\nDrop your thoughts below 👇\n\n#DevOps #TechTrends #CloudComputing #SystemsDesign`
-      );
+    try {
+      const generatedCopy = await generatePostCopyApi(topic, tone);
+      if (generatedCopy) {
+        setCopy(generatedCopy);
+      }
+    } catch (err) {
+      console.error('Error synthesizing copy:', err);
+    } finally {
       setIsGeneratingCopy(false);
-    }, 900);
+    }
   };
 
   // Enqueue PUBLISH_POST task to worker
@@ -83,13 +103,19 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Post Editor & Visual Generator Controls (7 cols) */}
+        {/* Left Column: Post Editor & Gemini Visual Generator Controls (7 cols) */}
         <div className="lg:col-span-7 space-y-5">
           {/* Topic & Tone Settings */}
           <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
-              <Sparkles className="w-4 h-4 text-amber-400" />
-              <h3 className="font-bold text-white text-sm">Post Strategy & AI Writer</h3>
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-purple-400" />
+                <h3 className="font-bold text-white text-sm">Post Strategy & Gemini AI Writer</h3>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-mono text-purple-400 bg-purple-500/10 px-2 py-0.5 rounded-full border border-purple-500/20">
+                <Wand2 className="w-3 h-3" />
+                <span>Gemini Engine Active</span>
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -100,63 +126,101 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                   placeholder="e.g. 5 system design patterns every senior developer must know"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-purple-500"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1">Tone & Persona</label>
-                <select
-                  value={tone}
-                  onChange={(e) => setTone(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
-                >
-                  {TONES.map((t, idx) => (
-                    <option key={idx} value={t}>{t}</option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 mb-1">Tone & Persona</label>
+                  <select
+                    value={tone}
+                    onChange={(e) => setTone(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-purple-500"
+                  >
+                    {TONES.map((t, idx) => (
+                      <option key={idx} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 mb-1">Gemini Visual Style Preset</label>
+                  <select
+                    value={visualStyle}
+                    onChange={(e) => setVisualStyle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-purple-500"
+                  >
+                    {VISUAL_STYLES.map((s) => (
+                      <option key={s.id} value={s.id}>{s.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
+              {/* Action Buttons: Copywriter & Gemini Image Generator */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleGenerateCopy}
                   disabled={isGeneratingCopy}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all cursor-pointer disabled:opacity-50"
                 >
-                  {isGeneratingCopy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 text-blue-400" />}
-                  <span>Synthesize AI Copy</span>
+                  {isGeneratingCopy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 text-purple-400" />}
+                  <span>Synthesize Gemini Copy</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={handleGenerateFluxImage}
+                  onClick={handleGenerateGeminiImage}
                   disabled={isGeneratingImage}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white text-xs font-semibold shadow-md shadow-amber-600/20 transition-all cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:via-indigo-500 hover:to-blue-500 text-white text-xs font-semibold shadow-md shadow-purple-600/25 transition-all cursor-pointer disabled:opacity-50"
                 >
-                  {isGeneratingImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5" />}
-                  <span>Generate Flux 1200x628 Banner</span>
+                  {isGeneratingImage ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Synthesizing Gemini Visual...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Generate Gemini 1200&times;628 Banner</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
 
             {/* Post Content Textarea */}
             <div>
-              <label className="block text-xs font-semibold text-slate-400 mb-1">Post Copy</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-400">Post Copy</label>
+                <span className="text-[10px] font-mono text-slate-500">{copy.length} characters</span>
+              </div>
               <textarea
                 rows={9}
                 value={copy}
                 onChange={(e) => setCopy(e.target.value)}
-                className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-blue-500 font-sans leading-relaxed"
+                className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-purple-500 font-sans leading-relaxed"
               ></textarea>
             </div>
+
+            {/* Gemini Prompt Indicator */}
+            {geminiPrompt && (
+              <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 text-[11px] text-slate-400 flex items-start gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="leading-snug">
+                  <span className="font-semibold text-slate-300">Gemini Visual Prompt:</span> {geminiPrompt}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Action Dispatch Bar */}
           <div className="glass-panel p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
             <div className="text-xs text-slate-400 flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <span>Ready for Cloud Worker Execution</span>
+              <span>Ready for Cloud Playwright Execution</span>
             </div>
 
             <button
@@ -183,7 +247,7 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
         <div className="lg:col-span-5 space-y-3 sticky top-24">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Eye className="w-3.5 h-3.5 text-blue-400" /> LinkedIn Feed Preview
+              <Eye className="w-3.5 h-3.5 text-purple-400" /> LinkedIn Feed Preview
             </span>
             <span className="text-[10px] text-slate-500 font-mono">1200 &times; 628 Landscape Banner</span>
           </div>
@@ -191,7 +255,7 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl">
             {/* Feed Post Header */}
             <div className="p-4 flex items-center gap-3 border-b border-slate-800/60">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-white font-bold text-sm shadow">
+              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-purple-600 to-blue-500 flex items-center justify-center text-white font-bold text-sm shadow">
                 ME
               </div>
               <div>
@@ -209,32 +273,33 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
               {copy}
             </div>
 
-            {/* Generated Flux AI Visual Banner */}
+            {/* Generated Gemini AI Visual Banner */}
             {imageUrl && (
               <div className="relative border-t border-b border-slate-800/80 bg-black aspect-[1200/628] overflow-hidden group">
                 <img
                   src={imageUrl}
-                  alt="Post visual banner"
+                  alt="Gemini AI visual banner"
                   className="w-full h-full object-cover transition-transform group-hover:scale-105 duration-500"
                 />
-                <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur-md text-[9px] font-mono text-slate-300 border border-white/10">
-                  Flux AI Visual
+                <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 backdrop-blur-md text-[9px] font-mono text-purple-300 border border-purple-500/30 flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5 text-purple-400" />
+                  <span>Gemini AI Visual</span>
                 </div>
               </div>
             )}
 
             {/* Post Reactions Bar */}
             <div className="p-3 border-t border-slate-800/80 flex items-center justify-around text-slate-400 text-xs">
-              <button className="flex items-center gap-1.5 hover:text-blue-400">
+              <button className="flex items-center gap-1.5 hover:text-purple-400">
                 <ThumbsUp className="w-3.5 h-3.5" /> <span>Like</span>
               </button>
-              <button className="flex items-center gap-1.5 hover:text-blue-400">
+              <button className="flex items-center gap-1.5 hover:text-purple-400">
                 <MessageSquare className="w-3.5 h-3.5" /> <span>Comment</span>
               </button>
-              <button className="flex items-center gap-1.5 hover:text-blue-400">
+              <button className="flex items-center gap-1.5 hover:text-purple-400">
                 <Repeat2 className="w-3.5 h-3.5" /> <span>Repost</span>
               </button>
-              <button className="flex items-center gap-1.5 hover:text-blue-400">
+              <button className="flex items-center gap-1.5 hover:text-purple-400">
                 <Send className="w-3.5 h-3.5" /> <span>Send</span>
               </button>
             </div>
@@ -244,4 +309,3 @@ export default function ContentStudio({ posts = [], onOpenTerminal }) {
     </div>
   );
 }
-

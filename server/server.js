@@ -28,7 +28,7 @@ const {
   generateInterviewQuestions, 
   evaluateInterviewAnswer 
 } = require('./agents/geminiService');
-const { generateConnectionNote } = require('./agents/aiService');
+const { generateConnectionNote, generatePost } = require('./agents/aiService');
 const { authenticateFirebaseUser } = require('./middleware/auth');
 const { validateHttpBody, TaskDispatchSchema } = require('./middleware/validate');
 const { agentOrchestrator } = require('./orchestrator/AgentOrchestrator');
@@ -46,6 +46,7 @@ app.use(cors({
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use('/screenshots', express.static(path.join(__dirname, 'storage', 'screenshots')));
+app.use('/media', express.static(config.MEDIA_DIR));
 
 // Request Sanitizer: Strip any accidental credential leakage in logs
 app.use((req, res, next) => {
@@ -409,6 +410,28 @@ app.post('/api/networking/generate-note', async (req, res) => {
   try {
     const note = await generateConnectionNote(name, headline, goal, tone || 'direct');
     res.json({ success: true, note });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 10. Generate Gemini AI Visual Banner for Content Studio
+app.post('/api/content/generate-image', async (req, res) => {
+  try {
+    const { topic, postText, customPrompt } = req.body;
+    const result = await generateImage(topic, postText, customPrompt);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 11. Generate Viral LinkedIn Post Copy
+app.post('/api/content/generate-post', async (req, res) => {
+  try {
+    const { topic, tone } = req.body;
+    const copy = await generatePost(topic, tone);
+    res.json({ success: true, copy });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

@@ -156,16 +156,66 @@ CRITICAL RULES:
 }
 
 async function generatePost(topic, tone = 'Thought Leader') {
+  // 1. Try Gemini LLM first
+  try {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const apiKey = (config.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey) {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      const prompt = `You are an elite LinkedIn content strategist. Write a high-converting post about:
+Topic: ${topic}
+Tone: ${tone}
+
+Format rules:
+1. Gripping 1-line hook.
+2. Clean line breaks (1-2 sentences per line for readability).
+3. 3 concise high-impact takeaways.
+4. An engaging question/CTA at the end.
+5. Exactly 3-4 relevant hashtags.
+6. Maximum 1200 characters.`;
+
+      const res = await model.generateContent(prompt);
+      const text = res.response.text().trim();
+      if (text && text.length > 50) return text;
+    }
+  } catch (_) {}
+
+  // 2. Try Groq secondary
   const system = 'You are an elite LinkedIn content strategist. Write a high-converting post with a gripping 1-line hook, clean line breaks (1-2 sentences per line), 3 concise takeaways, a question/CTA, and exactly 3 hashtags. Max 1200 characters.';
   const user = `Topic: ${topic}\nTone: ${tone}`;
   try {
     return await callGroq(system, user, 650);
   } catch (_) {
-    return `Most people misunderstand ${topic}.\n\nOver the past year, I realized 3 critical principles that changed how I work:\n\n1. Systems beat willpower every single time.\n2. Compounding consistency outperforms periodic sprints.\n3. Building leverage in public creates unfair advantages.\n\nWhat has been your biggest learning with ${topic} recently?\n\n#Leadership #Innovation #Growth`;
+    return `Most developers misunderstand ${topic}.\n\nOver the past year, I realized 3 critical principles that changed how our team builds:\n\n1. Systems beat willpower every single time.\n2. Compounding consistency outperforms periodic sprints.\n3. Building autonomous agent loops in public creates unfair advantages.\n\nWhat has been your biggest takeaway with ${topic} recently?\n\n#SoftwareEngineering #AI #TechLeadership #CareerGrowth`;
   }
 }
 
 async function generateVisualPrompt(topic, postText = '') {
+  // 1. Try Gemini LLM first
+  try {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const apiKey = (config.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey) {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      const prompt = `Turn this LinkedIn topic into a concise (max 25 words) prompt for a modern 3D tech illustration or professional landscape banner.
+Topic: ${topic}
+Context: ${postText.slice(0, 200)}
+
+Rules:
+- Deep navy, electric cyan, and purple glassmorphism aesthetic.
+- Modern minimalist 3D isometric perspective.
+- NO text, letters, or words inside the image.
+- Output ONLY the prompt text.`;
+
+      const res = await model.generateContent(prompt);
+      const text = res.response.text().trim().replace(/^["']|["']$/g, '');
+      if (text && text.length > 10) return text;
+    }
+  } catch (_) {}
+
+  // 2. Try Groq secondary
   const system = 'Turn this LinkedIn topic into a concise (max 30 words) prompt for a modern 3D tech illustration or professional graphic. No text inside the image. Output ONLY the prompt.';
   const user = `Topic: ${topic}\nPost: ${postText.slice(0, 300)}`;
   try {
