@@ -42,12 +42,23 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
   let localMediaToClean = null;
 
   try {
+    // 1. Prepare media beforehand if provided (local path or remote URL)
+    let finalMediaPath = null;
+    if (mediaPathOrUrl) {
+      if (typeof mediaPathOrUrl === 'string' && mediaPathOrUrl.startsWith('http')) {
+        if (taskId) await logTaskEvent(taskId, '📥 Fetching post visual asset from remote CDN...');
+        finalMediaPath = await downloadRemoteImage(mediaPathOrUrl);
+        localMediaToClean = finalMediaPath;
+      } else if (fs.existsSync(mediaPathOrUrl)) {
+        finalMediaPath = mediaPathOrUrl;
+      }
+    }
+
     if (taskId) await logTaskEvent(taskId, '🌐 Opening LinkedIn feed...');
     await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded', timeout: 50000 });
     await delay(3000, 4500);
 
-    // 1. Locate and click "Start a post"
-    // Modern LinkedIn uses an accessible div[role="button"] or button inside the feed share container
+    // 2. Locate and click "Start a post"
     const startTrigger = page.locator(
       'div[role="button"][aria-label*="Start a post" i], ' +
       'button[aria-label*="Start a post" i], ' +
@@ -59,7 +70,6 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
       await startTrigger.waitFor({ state: 'visible', timeout: 25000 });
       await startTrigger.click();
     } catch (_) {
-      // Fallback selector probe if dynamic hydration was delayed
       const fallbackBtn = page.locator(':is(button, div, span):has-text("Start a post"), [aria-label*="Start a post" i]').first();
       if ((await fallbackBtn.count()) === 0) {
         result.message = 'Could not find "Start a post" button on feed.';
@@ -72,53 +82,25 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
     if (taskId) await logTaskEvent(taskId, '📝 Post modal opened.');
     await delay(2000, 3500);
 
-    // 2. Prepare media if provided (local path or remote URL)
-    let finalMediaPath = null;
-    if (mediaPathOrUrl) {
-      if (typeof mediaPathOrUrl === 'string' && mediaPathOrUrl.startsWith('http')) {
-        if (taskId) await logTaskEvent(taskId, '📥 Fetching post visual asset from remote CDN...');
-        finalMediaPath = await downloadRemoteImage(mediaPathOrUrl);
-        localMediaToClean = finalMediaPath;
-      } else if (fs.existsSync(mediaPathOrUrl)) {
-        finalMediaPath = mediaPathOrUrl;
-      }
-    }
-
-    // 3. Attach Media if available
-    if (finalMediaPath && fs.existsSync(finalMediaPath)) {
-      if (taskId) await logTaskEvent(taskId, `🖼️ Attaching visual asset to post...`);
-      try {
-        const mediaBtn = page.locator('button[aria-label*="Media" i], button[aria-label*="photo" i]').first();
-        if ((await mediaBtn.count()) > 0) {
-          const [fileChooser] = await Promise.all([
-            page.waitForEvent('filechooser', { timeout: 10000 }).catch(() => null),
-            mediaBtn.click().catch(() => {}),
-          ]);
-
-          if (fileChooser) {
-            await fileChooser.setFiles(finalMediaPath);
-            await delay(2500, 4000);
-
-            // Click "Next" or "Done" in photo preview modal if present
-            const nextBtn = page.locator('button:text-is("Next"):visible, button:has-text("Next"):visible, button:text-is("Done"):visible, button:has-text("Done"):visible').first();
-            if ((await nextBtn.count()) > 0) {
-              await nextBtn.click();
-              await delay(1500, 2500);
-            }
-          }
-        }
-      } catch (mediaErr) {
-        console.warn('[Publisher] Media attachment warning:', mediaErr.message);
-      }
-    }
-
-    // 4. Locate and focus the Tiptap / ProseMirror editor
+    // 3. Locate and focus the Tiptap / ProseMirror editor FIRST before attaching media
     if (taskId) await logTaskEvent(taskId, '✍️ Inserting post copy into editor...');
-    const editor = page.locator('div.tiptap.ProseMirror, div[role="textbox"][contenteditable="true"]').first();
+    const editor = page.locator(
+      'div.tiptap.ProseMirror, ' +
+      'div[role="textbox"][contenteditable="true"], ' +
+      'div[data-placeholder*="talk about" i], ' +
+      'div[aria-label*="What do you want to talk about" i], ' +
+      'div[aria-label*="Text editor" i], ' +
+      'div.editor-content div[contenteditable="true"], ' +
+      'div.share-creation-state__text-editor, ' +
+      'div.ql-editor'
+    ).first();
+
     try {
-      await editor.waitFor({ state: 'visible', timeout: 15000 });
+      await editor.waitFor({ state: 'visible', timeout: 20000 });
     } catch (_) {
       result.message = 'Post text editor not found in modal.';
+      const errScreenshot = path.join(config.SCREENSHOTS_DIR, `editor_not_found_${Date.now()}.png`);
+      await page.screenshot({ path: errScreenshot, fullPage: true }).catch(() => {});
       if (taskId) await logTaskEvent(taskId, `❌ ${result.message}`);
       return result;
     }
@@ -128,10 +110,64 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
     await page.keyboard.insertText(text);
     await delay(1500, 2500);
 
-    // 5. Click the "Post" button (scoped strictly to visible modal/container)
+    // 4. Attach Media if available (done AFTER post text is already typed)
+    if (finalMediaPath && fs.existsSync(finalMediaPath)) {
+      if (taskId) await logTaskEvent(taskId, '🖼️ Attaching visual asset to post...');
+      try {
+        const mediaBtn = page.locator(
+          'button[aria-label*="Media" i], ' +
+          'button[aria-label*="photo" i], ' +
+          'button[aria-label*="image" i], ' +
+          'button:has(svg[data-test-icon="image-medium"])'
+        ).first();
+
+        if ((await mediaBtn.count()) > 0) {
+          const [fileChooser] = await Promise.all([
+            page.waitForEvent('filechooser', { timeout: 12000 }).catch(() => null),
+            mediaBtn.click().catch(() => {}),
+          ]);
+
+          if (fileChooser) {
+            await fileChooser.setFiles(finalMediaPath);
+            await delay(2500, 4000);
+
+            // Wait for and click "Next" or "Done" in photo preview modal
+            const nextBtn = page.locator(
+              'button:text-is("Next"):visible, ' +
+              'button:has-text("Next"):visible, ' +
+              'button[aria-label*="Next" i]:visible, ' +
+              'button:text-is("Done"):visible, ' +
+              'button:has-text("Done"):visible, ' +
+              'button[aria-label*="Done" i]:visible, ' +
+              'button.share-box-footer__primary-btn:visible'
+            ).first();
+
+            try {
+              await nextBtn.waitFor({ state: 'visible', timeout: 25000 });
+              await delay(800, 1500);
+              await nextBtn.click();
+              await delay(2000, 3500);
+
+              // Check if a secondary "Next" / "Done" is present (crop/tag modal)
+              if ((await nextBtn.count()) > 0 && await nextBtn.isVisible().catch(() => false)) {
+                await nextBtn.click().catch(() => {});
+                await delay(1500, 2500);
+              }
+            } catch (nextErr) {
+              console.warn('[Publisher] Photo confirmation button notice:', nextErr.message);
+            }
+          }
+        }
+      } catch (mediaErr) {
+        console.warn('[Publisher] Media attachment warning:', mediaErr.message);
+      }
+    }
+
+    // 5. Click the "Post" button (scoped to dialog)
     const postBtn = page.locator(
-      ':is(dialog, [role="dialog"], div.share-box-modal, div.share-creation-state, div:has(div.tiptap.ProseMirror)) button:has-text("Post"):visible, ' +
+      ':is(dialog, [role="dialog"], div.share-box-modal, div.share-creation-state, div:has(div.tiptap.ProseMirror), div.share-box) button:has-text("Post"):visible, ' +
       'button.share-actions__primary-action:visible, ' +
+      'button[data-control-name="share.post"]:visible, ' +
       'button.artdeco-button--primary:has-text("Post"):visible, ' +
       'button:has-text("Post"):visible'
     ).first();
@@ -143,10 +179,12 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
       let isDisabled = await postBtn.isDisabled().catch(() => false);
       if (isDisabled) {
         // Trigger React change detection
-        await editor.click();
-        await page.keyboard.press('Space');
-        await page.keyboard.press('Backspace');
-        await delay(1000, 1500);
+        try {
+          await editor.click();
+          await page.keyboard.press('Space');
+          await page.keyboard.press('Backspace');
+          await delay(1000, 1500);
+        } catch (_) {}
       }
 
       if (taskId) await logTaskEvent(taskId, '🚀 Publishing post to LinkedIn...');
@@ -172,10 +210,14 @@ async function publishPost(text, mediaPathOrUrl = null, taskId = null) {
       }).catch(() => {});
     } else {
       result.message = 'Post submit button was not clickable.';
+      const errScreenshot = path.join(config.SCREENSHOTS_DIR, `post_btn_not_found_${Date.now()}.png`);
+      await page.screenshot({ path: errScreenshot, fullPage: true }).catch(() => {});
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
     }
   } catch (err) {
     result.message = `Publish error: ${err.message}`;
+    const errScreenshot = path.join(config.SCREENSHOTS_DIR, `publish_error_${Date.now()}.png`);
+    await page.screenshot({ path: errScreenshot, fullPage: true }).catch(() => {});
     if (taskId) await logTaskEvent(taskId, `❌ ${result.message}`);
   } finally {
     // Clean up temporary downloaded image
