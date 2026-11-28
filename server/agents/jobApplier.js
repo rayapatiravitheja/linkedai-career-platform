@@ -213,17 +213,68 @@ async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 
   return found.sort((a, b) => (b.score || 0) - (a.score || 0));
 }
 
-async function applyToJob(jobUrl, taskId = null) {
+async function answerCustomQuestion(promptText, answers = {}) {
+  if (!promptText) return answers.years_experience || '4';
+  const clean = promptText.toLowerCase();
+
+  if (/notice|start date|joining/i.test(clean)) {
+    return String(answers.notice_days || '30').replace(/\D/g, '') || '30';
+  }
+  if (/current/i.test(clean) && (/ctc|compensation|salary/i.test(clean))) {
+    return String(answers.current_ctc || '800000');
+  }
+  if (/expected/i.test(clean) && (/ctc|compensation|salary/i.test(clean))) {
+    return String(answers.expected_ctc || '1200000');
+  }
+  if (/ctc|compensation|salary/i.test(clean)) {
+    return '1000000';
+  }
+  if (/relocate|relocation|commute|onsite|hybrid/i.test(clean)) {
+    return 'Yes';
+  }
+  if (/authorized|authorization|legally|work permit/i.test(clean)) {
+    return 'Yes';
+  }
+  if (/sponsor|visa/i.test(clean)) {
+    return 'No';
+  }
+  if (/proficiency|english/i.test(clean)) {
+    return answers.english_proficiency || 'Professional';
+  }
+  if (/years|experience/i.test(clean)) {
+    return answers.years_experience || '4';
+  }
+
+  // LLM fallback using Gemini if available
+  try {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const apiKey = (config.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey && apiKey.startsWith('AIzaSy')) {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+      const res = await model.generateContent(
+        `Job application question: "${promptText}". Candidate: Senior Full Stack Engineer, 4 years experience in React, Node.js, Python, SQL, Bengaluru. Provide a short, direct answer suitable for a form input (1-3 words or numbers, no quotes).`
+      );
+      const text = res.response.text().trim().replace(/["']/g, '');
+      if (text && text.length < 50) return text;
+    }
+  } catch (_) {}
+
+  return answers.years_experience || '4';
+}
+
+async function applyToJob(jobUrl, taskId = null, isUserApproved = false) {
   const { browser, page } = await getBrowserAndPage(false);
   const answers = await getAnswerBank();
-  let result = { success: false, message: '', screenshot: '' };
+  const requireApproval = answers.require_approval !== false;
+  let result = { success: false, message: '', screenshot: '', screenshotUrl: '' };
 
   try {
     // 1. Ensure ATS-compliant resume PDF is available
     const resumePath = await ensureResumeExists().catch(() => null);
 
     if (taskId) await logTaskEvent(taskId, `📍 Opening job: ${jobUrl}`);
-    console.log(`[JobApplier] Opening: ${jobUrl}`);
+    console.log(`[JobApplier] Opening: ${jobUrl} (Approved: ${isUserApproved})`);
 
     await page.goto(jobUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await delay(2500, 4000);
@@ -392,7 +443,7 @@ async function applyToJob(jobUrl, taskId = null) {
               const labelEl = document.querySelector(`label[for="${el.id}"]`);
               if (labelEl) lbl = labelEl.innerText;
             }
-            const container = el.closest('.fb-dash-form-element, .artdeco-text-input--container, [class*="form-element"], section, fieldset');
+            const container = el.closest('.fb-dash-form-element, .artdeco-text-input--container, [class*="form-element"], section, fieldset') || el.parentElement;
             const cText = container ? container.innerText : '';
             return `${ph} ${aria} ${lbl} ${cText}`.toLowerCase();
           }).catch(() => '');
@@ -400,23 +451,24 @@ async function applyToJob(jobUrl, taskId = null) {
           if (promptInfo.includes('city') || promptInfo.includes('location')) {
             // Already handled in city typeahead
             continue;
-          } else if (promptInfo.includes('notice') && (promptInfo.includes('day') || promptInfo.includes('number'))) {
-            await textIn.fill('30');
           } else if (promptInfo.includes('notice')) {
-            await textIn.fill(answers.notice_period || 'Immediately');
+            // Notice period: Always use numeric days (e.g. 30) to prevent regex / Invalid input errors
+            await textIn.fill(String(answers.notice_days || '30').replace(/\D/g, '') || '30');
           } else if (promptInfo.includes('current') && (promptInfo.includes('ctc') || promptInfo.includes('compensation') || promptInfo.includes('salary'))) {
-            await textIn.fill('800000');
+            await textIn.fill(String(answers.current_ctc || '800000'));
           } else if (promptInfo.includes('expected') && (promptInfo.includes('ctc') || promptInfo.includes('compensation') || promptInfo.includes('salary'))) {
-            await textIn.fill('1200000');
+            await textIn.fill(String(answers.expected_ctc || '1200000'));
           } else if (promptInfo.includes('ctc') || promptInfo.includes('salary') || promptInfo.includes('compensation')) {
             await textIn.fill('1000000');
+          } else if (promptInfo.includes('relocate') || promptInfo.includes('commute')) {
+            await textIn.fill('Yes');
           } else if (promptInfo.includes('linkedin')) {
             await textIn.fill('https://www.linkedin.com/in/rayapati-sandeep-kumar');
           } else if (promptInfo.includes('portfolio') || promptInfo.includes('website') || promptInfo.includes('github') || promptInfo.includes('url')) {
             await textIn.fill('https://github.com/rayapati-sandeep-kumar');
           } else {
-            // Generic numerical or short text answer
-            await textIn.fill(answers.years_experience || '4');
+            const ansVal = await answerCustomQuestion(promptInfo, answers);
+            await textIn.fill(ansVal);
           }
           await delay(200, 400);
         }
@@ -434,41 +486,72 @@ async function applyToJob(jobUrl, taskId = null) {
         }
       }
 
-      // 8. Radio buttons (Yes/No questions)
-      const radios = modal.locator('input[type="radio"]:visible');
-      const radioCount = await radios.count();
-      for (let r = 0; r < radioCount; r++) {
-        const radio = radios.nth(r);
-        const rId = await radio.getAttribute('id');
-        if (rId) {
-          const lbl = modal.locator(`label[for="${rId}"]`);
-          if ((await lbl.count()) > 0) {
-            const txt = (await lbl.innerText()).toLowerCase();
-            if (txt.includes('yes') && !(await radio.isChecked())) {
-              await lbl.click().catch(() => {});
-            }
-          }
+      // 8. Radio buttons (Yes/No, Relocation, Work Auth, Sponsorship, etc.)
+      const yesElements = modal.locator(':text-is("Yes"), span:text-is("Yes"), p:text-is("Yes"), label:has-text("Yes")');
+      const yesCount = await yesElements.count();
+      for (let y = 0; y < yesCount; y++) {
+        await yesElements.nth(y).click({ force: true }).catch(() => {});
+        await delay(150, 300);
+      }
+      const nativeRadios = modal.locator('input[type="radio"]');
+      const nativeCount = await nativeRadios.count();
+      for (let r = 0; r < nativeCount; r++) {
+        const radio = nativeRadios.nth(r);
+        const val = (await radio.getAttribute('value') || '').toLowerCase();
+        if (val === 'yes' || val === 'true' || val === '1') {
+          await radio.check({ force: true }).catch(() => {});
         }
       }
 
-      // 7. Check for Submit button
+      // 9. Check for Submit button (Review Step Reached)
       const submitBtn = modal.locator('button[aria-label*="Submit application" i], button:has-text("Submit application")').first();
       if ((await submitBtn.count()) > 0) {
-        const shotPath = path.join(config.SCREENSHOTS_DIR, `proof_${Date.now()}.png`);
+        const shotPath = path.join(config.SCREENSHOTS_DIR, `review_${Date.now()}.png`);
         await page.screenshot({ path: shotPath }).catch(() => {});
+        const fileName = path.basename(shotPath);
+        const screenshotUrl = `http://localhost:5000/screenshots/${fileName}`;
         result.screenshot = shotPath;
+        result.screenshotUrl = screenshotUrl;
 
+        // Human-In-The-Loop Approval Check
+        if (requireApproval && !isUserApproved) {
+          if (taskId) await logTaskEvent(taskId, '⏸️ All custom questions answered. Awaiting your approval before final submission.');
+          await saveApplication({
+            job_url: jobUrl,
+            status: 'Awaiting Approval',
+            proof_screenshot: shotPath,
+            screenshotUrl,
+            review_screenshot: shotPath,
+            notes: 'All custom questions answered by AI Agent. Ready for 1-click user review & approval.',
+          });
+          await logActivity('applier', '⏸️', `Custom questions answered for ${jobUrl}. Awaiting user approval to submit.`);
+
+          result.success = true;
+          result.needsApproval = true;
+          result.message = 'Custom questions answered by AI Agent. Awaiting your approval before final submission.';
+          if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
+          break;
+        }
+
+        // Approval granted or not required -> Submit application
         if (taskId) await logTaskEvent(taskId, '🚀 Submitting final job application...');
         await submitBtn.click();
         await delay(3500, 5500);
 
+        const proofShot = path.join(config.SCREENSHOTS_DIR, `proof_${Date.now()}.png`);
+        await page.screenshot({ path: proofShot }).catch(() => {});
+        const proofUrl = `http://localhost:5000/screenshots/${path.basename(proofShot)}`;
+
         result.success = true;
         result.message = 'Application submitted successfully!';
+        result.screenshot = proofShot;
+        result.screenshotUrl = proofUrl;
 
         await saveApplication({
           job_url: jobUrl,
-          status: 'APPLIED',
-          proof_screenshot: shotPath,
+          status: 'Applied',
+          proof_screenshot: proofShot,
+          screenshotUrl: proofUrl,
         });
         await logActivity('applier', '✅', `Submitted Easy Apply for ${jobUrl}`);
         if (taskId) await logTaskEvent(taskId, `🎉 ${result.message}`);
@@ -485,7 +568,7 @@ async function applyToJob(jobUrl, taskId = null) {
         break;
       }
 
-      // 8. Advance via Next or Review button
+      // 10. Advance via Next or Review button
       const nextBtn = modal.locator('button:has-text("Next"), button[aria-label*="Continue to next step" i], button:has-text("Review"), button[aria-label*="Review your application" i]').first();
       if ((await nextBtn.count()) > 0) {
         await nextBtn.click();
@@ -499,6 +582,7 @@ async function applyToJob(jobUrl, taskId = null) {
       const pauseShot = path.join(config.SCREENSHOTS_DIR, `pause_step_${steps}_${Date.now()}.png`);
       await page.screenshot({ path: pauseShot }).catch(() => {});
       result.screenshot = pauseShot;
+      result.screenshotUrl = `http://localhost:5000/screenshots/${path.basename(pauseShot)}`;
       result.message = `Paused at step ${steps} (custom question or verification required).`;
       if (taskId) await logTaskEvent(taskId, `⚠️ ${result.message}`);
     }
@@ -546,7 +630,8 @@ class EasyApplyAgent extends BaseAgent {
 
   async execute(context, payload) {
     const jobUrl = payload.jobUrl || payload.job_url;
-    const applied = await applyToJob(jobUrl, context.task.taskId);
+    const isApproved = payload.approved === true;
+    const applied = await applyToJob(jobUrl, context.task.taskId, isApproved);
     return applied;
   }
 

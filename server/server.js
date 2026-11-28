@@ -44,6 +44,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+app.use('/screenshots', express.static(path.join(__dirname, 'storage', 'screenshots')));
 
 // Request Sanitizer: Strip any accidental credential leakage in logs
 app.use((req, res, next) => {

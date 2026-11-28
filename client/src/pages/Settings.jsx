@@ -29,10 +29,14 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
     current_city: 'Bengaluru',
     english_proficiency: 'Professional',
     notice_period: 'Immediately',
-    expected_salary: 'Open to discussion',
-    phone: '+1 555-019-2834',
+    notice_days: '30',
+    current_ctc: '800000',
+    expected_ctc: '1200000',
+    expected_salary: '12,00,000 INR',
+    require_approval: true,
+    phone: '+91 9182766890',
     headline: 'Senior Full Stack Software Engineer',
-    skills: 'React, Node.js, TypeScript, Python, Firebase, Cloud Architecture, PostgreSQL',
+    skills: 'React, Node.js, TypeScript, Python, Firebase, Cloud Architecture, PostgreSQL, SQL',
   });
 
   const [firebaseProject, setFirebaseProject] = useState(getSavedFirebaseProjectId());
@@ -189,6 +193,28 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
           </div>
         )}
 
+        {/* Human-in-the-Loop Approval Mode Toggle */}
+        <div className="p-4 rounded-xl bg-cyan-950/30 border border-cyan-500/30 flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <h4 className="text-xs font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
+              Require User Approval Before Submitting Applications
+            </h4>
+            <p className="text-[11px] text-slate-300">
+              When enabled, the AI agent will auto-fill all custom employer questions (CTC, Notice Period, Relocation, Experience) and pause on the Review step for your 1-click approval.
+            </p>
+          </div>
+          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={formData.require_approval !== false}
+              onChange={(e) => setFormData({ ...formData, require_approval: e.target.checked })}
+              className="sr-only peer"
+            />
+            <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-600"></div>
+          </label>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
           <div>
             <label className="block text-slate-300 font-semibold mb-1.5">Years of Relevant Experience</label>
@@ -255,6 +281,39 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
               type="text"
               value={formData.notice_period}
               onChange={(e) => setFormData({ ...formData, notice_period: e.target.value })}
+              className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-semibold mb-1.5">Notice Period (Days, e.g. 30)</label>
+            <input
+              type="text"
+              value={formData.notice_days}
+              onChange={(e) => setFormData({ ...formData, notice_days: e.target.value })}
+              placeholder="30"
+              className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-semibold mb-1.5">Current CTC (INR)</label>
+            <input
+              type="text"
+              value={formData.current_ctc}
+              onChange={(e) => setFormData({ ...formData, current_ctc: e.target.value })}
+              placeholder="800000"
+              className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-300 font-semibold mb-1.5">Expected CTC (INR)</label>
+            <input
+              type="text"
+              value={formData.expected_ctc}
+              onChange={(e) => setFormData({ ...formData, expected_ctc: e.target.value })}
+              placeholder="1200000"
               className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-blue-500"
             />
           </div>

@@ -104,6 +104,28 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
     return applications.some(a => (a.jobId === jobId || a.id === jobId) && a.status === 'Queued');
   };
 
+  const isJobAwaitingApproval = (jobId) => {
+    return applications.some(a => (a.jobId === jobId || a.id === jobId) && (a.status === 'Awaiting Approval' || a.status === 'Pending Approval'));
+  };
+
+  const handleApproveJob = async (job) => {
+    setApplyingJobId(job.id || job.jobId);
+    try {
+      await enqueueTask('APPLY_JOB', {
+        jobId: job.id || job.jobId,
+        jobUrl: job.link,
+        title: job.title,
+        company: job.company,
+        approved: true,
+      });
+      if (onOpenTerminal) onOpenTerminal();
+    } catch (err) {
+      console.error('Error approving apply task:', err);
+    } finally {
+      setApplyingJobId(null);
+    }
+  };
+
   const filteredJobs = jobs.filter(j => {
     const q = filterQuery.toLowerCase();
     return (
@@ -351,6 +373,19 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
                       <Clock className="w-3.5 h-3.5 animate-spin" />
                       <span>In Queue</span>
                     </span>
+                  ) : isJobAwaitingApproval(job.id || job.jobId) ? (
+                    <button
+                      onClick={() => handleApproveJob(job)}
+                      disabled={isApplying}
+                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md shadow-emerald-600/30 cursor-pointer disabled:opacity-50"
+                    >
+                      {isApplying ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle className="w-3.5 h-3.5" />
+                      )}
+                      <span>Approve & Submit</span>
+                    </button>
                   ) : (
                     <button
                       onClick={() => handleApply(job)}

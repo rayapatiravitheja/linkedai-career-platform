@@ -14,11 +14,12 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { updateApplicationStatus, saveApplicationToFirestore } from '../firebase/taskQueue';
+import { updateApplicationStatus, saveApplicationToFirestore, enqueueTask } from '../firebase/taskQueue';
 
 const COLUMNS = [
   { id: 'Wishlist', title: 'Wishlist', color: 'border-slate-700 bg-slate-900/30' },
   { id: 'Queued', title: 'Queued for Robot', color: 'border-amber-500/30 bg-amber-500/5' },
+  { id: 'Awaiting Approval', title: 'Awaiting Approval', color: 'border-cyan-500/30 bg-cyan-500/5' },
   { id: 'Applied', title: 'Applied (Automated)', color: 'border-blue-500/30 bg-blue-500/5' },
   { id: 'Interviewing', title: 'Interviewing', color: 'border-purple-500/30 bg-purple-500/5' },
   { id: 'Offer', title: 'Offer Received', color: 'border-emerald-500/30 bg-emerald-500/5' },
@@ -42,6 +43,22 @@ export default function Applications({ applications = [] }) {
       await updateApplicationStatus(appId, newStatus);
     } catch (e) {
       console.error('Failed to update status:', e);
+    }
+  };
+
+  const handleApprove = async (app) => {
+    try {
+      await enqueueTask('APPLY_JOB', {
+        jobId: app.jobId || app.id,
+        jobUrl: app.link || app.job_url || app.jobUrl,
+        title: app.title,
+        company: app.company,
+        approved: true,
+      });
+      await updateApplicationStatus(app.id, 'Queued');
+      setSelectedApp(null);
+    } catch (e) {
+      console.error('Failed to dispatch approved application:', e);
     }
   };
 
@@ -144,11 +161,25 @@ export default function Applications({ applications = [] }) {
                       </div>
 
                       {/* Screenshot proof tag */}
-                      {app.screenshotUrl && (
+                      {(app.screenshotUrl || app.proof_screenshot) && (
                         <div className="flex items-center gap-1 text-[10px] text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/20">
                           <ImageIcon className="w-3 h-3" />
-                          <span>Proof Captured</span>
+                          <span>{app.status === 'Awaiting Approval' ? 'Review Screenshot Ready' : 'Proof Captured'}</span>
                         </div>
+                      )}
+
+                      {/* 1-Click Approval Action if awaiting user confirmation */}
+                      {(app.status === 'Awaiting Approval' || app.status === 'Pending Approval') && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleApprove(app);
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition-all cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Approve & Submit</span>
+                        </button>
                       )}
 
                       {/* Move Quick Actions */}
@@ -272,13 +303,37 @@ export default function Applications({ applications = [] }) {
               )}
             </div>
 
-            {selectedApp.screenshotUrl ? (
+            {(selectedApp.status === 'Awaiting Approval' || selectedApp.status === 'Pending Approval') && (
+              <div className="p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2.5">
+                <div className="flex items-center gap-2 text-cyan-400 font-bold text-xs">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Custom Questions Answered — User Approval Required</span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  The AI agent auto-filled all custom employer questions (CTC, Notice Period, Relocation, Experience) and prepared your application. Inspect the review screen below and click below to submit.
+                </p>
+                <button
+                  onClick={() => handleApprove(selectedApp)}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/30 transition-all cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Approve & Submit Application</span>
+                </button>
+              </div>
+            )}
+
+            {(selectedApp.screenshotUrl || selectedApp.proof_screenshot) ? (
               <div className="space-y-1">
                 <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                  <ImageIcon className="w-3.5 h-3.5 text-cyan-400" /> Playwright Submission Proof
+                  <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                  {selectedApp.status === 'Awaiting Approval' ? 'Application Form Review Screenshot' : 'Playwright Submission Proof'}
                 </span>
                 <div className="rounded-xl overflow-hidden border border-slate-800 bg-black">
-                  <img src={selectedApp.screenshotUrl} alt="Submission confirmation screenshot" className="w-full object-cover max-h-56" />
+                  <img
+                    src={selectedApp.screenshotUrl || (selectedApp.proof_screenshot && selectedApp.proof_screenshot.startsWith('http') ? selectedApp.proof_screenshot : `http://localhost:5000/screenshots/${selectedApp.proof_screenshot.split(/[\\/]/).pop()}`)}
+                    alt="Application preview screenshot"
+                    className="w-full object-cover max-h-64"
+                  />
                 </div>
               </div>
             ) : (
