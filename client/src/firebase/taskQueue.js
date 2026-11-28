@@ -4,6 +4,7 @@ import {
   doc, 
   setDoc, 
   updateDoc, 
+  deleteDoc,
   onSnapshot, 
   query, 
   orderBy, 
@@ -267,4 +268,69 @@ export async function saveApplicationToFirestore(app) {
       applied_at: serverTimestamp()
     }, { merge: true });
   } catch (_) {}
+}
+
+export async function saveLeadToFirestore(lead) {
+  try {
+    await fetch(`${SERVER_BASE_URL}/api/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lead),
+    });
+  } catch (_) {}
+
+  if (db) {
+    try {
+      const id = lead.id || `lead_${Date.now()}`;
+      const docRef = doc(db, 'leads', id);
+      await setDoc(docRef, {
+        ...lead,
+        updated_at: serverTimestamp()
+      }, { merge: true });
+    } catch (_) {}
+  }
+}
+
+export async function deleteLeadFromFirestore(leadId) {
+  try {
+    await fetch(`${SERVER_BASE_URL}/api/leads/${leadId}`, {
+      method: 'DELETE',
+    });
+  } catch (_) {}
+
+  if (db && leadId) {
+    try {
+      const docRef = doc(db, 'leads', leadId);
+      await deleteDoc(docRef);
+    } catch (_) {}
+  }
+}
+
+export async function updateLeadNoteInFirestore(leadId, note) {
+  if (db && leadId) {
+    try {
+      const docRef = doc(db, 'leads', leadId);
+      await updateDoc(docRef, {
+        note: (note || '').slice(0, 195),
+        updated_at: serverTimestamp()
+      });
+    } catch (_) {}
+  }
+}
+
+export async function generateConnectionNoteApi(name, headline, goal = '', tone = 'direct') {
+  try {
+    const res = await fetch(`${SERVER_BASE_URL}/api/networking/generate-note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, headline, goal, tone }),
+    });
+    const data = await res.json();
+    if (data.success && data.note) {
+      return data.note;
+    }
+  } catch (_) {}
+  
+  const firstName = (name || '').split(' ')[0] || 'there';
+  return `Hi ${firstName}, came across your recruiting profile. As a Full Stack Engineer, I'd love to connect and exchange industry insights!`.slice(0, 195);
 }

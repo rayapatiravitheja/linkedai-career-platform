@@ -28,6 +28,7 @@ const {
   generateInterviewQuestions, 
   evaluateInterviewAnswer 
 } = require('./agents/geminiService');
+const { generateConnectionNote } = require('./agents/aiService');
 const { authenticateFirebaseUser } = require('./middleware/auth');
 const { validateHttpBody, TaskDispatchSchema } = require('./middleware/validate');
 const { agentOrchestrator } = require('./orchestrator/AgentOrchestrator');
@@ -361,6 +362,55 @@ app.get('/api/applications', async (req, res) => {
     res.json({ applications });
   } catch (e) {
     res.json({ applications: [] });
+  }
+});
+
+// 14. Recruiter CRM Leads & Smart Note Generation Endpoints
+app.get('/api/leads', async (req, res) => {
+  if (!db) return res.json({ leads: [] });
+  try {
+    const snap = await db.collection('leads').orderBy('updated_at', 'desc').limit(100).get();
+    const leads = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    res.json({ leads });
+  } catch (err) {
+    res.json({ leads: [] });
+  }
+});
+
+app.post('/api/leads', async (req, res) => {
+  if (!db) return res.status(503).json({ error: 'Firestore unavailable' });
+  try {
+    const lead = req.body;
+    const id = lead.id || `lead_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await db.collection('leads').doc(id).set({
+      ...lead,
+      id,
+      status: lead.status || 'DISCOVERED',
+      updated_at: new Date().toISOString(),
+    }, { merge: true });
+    res.json({ success: true, lead: { ...lead, id } });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/leads/:id', async (req, res) => {
+  if (!db) return res.status(503).json({ error: 'Firestore unavailable' });
+  try {
+    await db.collection('leads').doc(req.params.id).delete();
+    res.json({ success: true, id: req.params.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/networking/generate-note', async (req, res) => {
+  const { name, headline, goal, tone } = req.body || {};
+  try {
+    const note = await generateConnectionNote(name, headline, goal, tone || 'direct');
+    res.json({ success: true, note });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 

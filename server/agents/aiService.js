@@ -94,15 +94,64 @@ async function scoreJob(title, company, description = '', goal = 'Full Stack Eng
   };
 }
 
-async function generateConnectionNote(name, headline, goal = '') {
+async function generateConnectionNote(name, headline, goal = '', tone = 'direct') {
   const firstName = (name || '').split(' ')[0] || 'there';
-  const system = 'Write a short, genuine, non-salesy LinkedIn connection request note under 280 characters. Output ONLY the note text.';
-  const user = `Connecting with: ${name} (${headline})\nMy goal: ${goal || 'Growing network and exchanging industry insights'}`;
+  const cleanHeadline = (headline || '').split('\n')[0].replace(/•.*$/, '').trim();
+
+  // Try Google Gemini LLM first if configured
   try {
-    const note = await callGroq(system, user, 80);
-    return note.slice(0, 300);
-  } catch (_) {
-    return `Hi ${firstName}, I came across your profile and was impressed by your work in ${headline.slice(0, 35)}. Would love to connect and follow your journey!`.slice(0, 300);
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const apiKey = (config.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey && apiKey.startsWith('AIzaSy')) {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+      let toneInstruction = 'Direct & professional: mention their recruiting work and my background in full-stack/cloud engineering.';
+      if (tone === 'warm') {
+        toneInstruction = 'Warm & collegial: compliment their hiring insights and journey, wanting to connect.';
+      } else if (tone === 'referral') {
+        toneInstruction = 'Referral/opportunity inquiry: interested in open software engineering positions they represent.';
+      }
+
+      const prompt = `Write a personalized LinkedIn connection invitation note for:
+Recipient: ${firstName} (${cleanHeadline})
+My role: Senior Full Stack Engineer (React, Node.js, Python, Cloud)
+Goal: ${goal || 'Connect with tech recruiter'}
+Tone: ${toneInstruction}
+
+CRITICAL RULES:
+1. Total length MUST be STRICTLY UNDER 190 CHARACTERS.
+2. Output ONLY the raw message text. No quotation marks, no emojis, no hashtags.`;
+
+      const res = await model.generateContent(prompt);
+      const text = res.response.text().trim().replace(/^["']|["']$/g, '');
+      if (text && text.length > 20 && text.length <= 195) {
+        return text;
+      }
+    }
+  } catch (_) {}
+
+  // Try Groq as secondary LLM
+  try {
+    const system = 'Write a genuine, non-salesy LinkedIn connection request note strictly under 180 characters. Output ONLY the note text.';
+    const user = `Connecting with: ${name} (${headline})\nGoal: ${goal || 'Exchange insights'}\nTone: ${tone}`;
+    const groqNote = await callGroq(system, user, 60);
+    const cleaned = groqNote.trim().replace(/^["']|["']$/g, '');
+    if (cleaned && cleaned.length > 20 && cleaned.length <= 195) {
+      return cleaned;
+    }
+  } catch (_) {}
+
+  // Bulletproof fallback templates strictly <= 190 characters
+  if (tone === 'referral') {
+    const note = `Hi ${firstName}, saw your talent work in tech. As a Full Stack Engineer (React/Node), I'd love to connect regarding future engineering opportunities!`;
+    return note.slice(0, 195);
+  } else if (tone === 'warm') {
+    const note = `Hi ${firstName}, really inspired by your talent leadership at ${cleanHeadline.slice(0, 25)}. Would love to connect and follow your updates!`;
+    return note.slice(0, 195);
+  } else {
+    const note = `Hi ${firstName}, came across your recruiting profile. As a Full Stack Engineer, I'd love to connect and exchange industry insights!`;
+    return note.slice(0, 195);
   }
 }
 

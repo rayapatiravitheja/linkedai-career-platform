@@ -89,7 +89,7 @@ async function scoutProspects(targetRole = 'Technical Recruiter', company = '', 
         const leadRecord = {
           id: `lead_${Date.now()}_${prospects.length}`,
           ...lead,
-          note: note.slice(0, 300),
+          note: note.slice(0, 195),
           status: 'DISCOVERED',
         };
         await saveLead(leadRecord);
@@ -149,7 +149,7 @@ async function scoutProspects(targetRole = 'Technical Recruiter', company = '', 
           const leadRecord = {
             id: `lead_${Date.now()}_${prospects.length}`,
             ...lead,
-            note: note.slice(0, 300),
+            note: note.slice(0, 195),
             status: 'DISCOVERED',
           };
           await saveLead(leadRecord);
@@ -205,7 +205,7 @@ async function scoutProspects(targetRole = 'Technical Recruiter', company = '', 
           const leadRecord = {
             id: `lead_${Date.now()}_${prospects.length}`,
             ...lead,
-            note: note.slice(0, 300),
+            note: note.slice(0, 195),
             status: 'DISCOVERED',
           };
           await saveLead(leadRecord);
@@ -423,6 +423,43 @@ async function sendConnection(profileUrl, note = '', taskId = null) {
   return result;
 }
 
+async function batchSendConnections(leads = [], taskId = null) {
+  const results = { total: leads.length, successful: 0, failed: 0, details: [] };
+  if (!leads || leads.length === 0) return results;
+
+  if (taskId) await logTaskEvent(taskId, `🚀 Starting batch outreach for ${leads.length} selected recruiter leads...`);
+
+  for (let i = 0; i < leads.length; i++) {
+    const lead = leads[i];
+    const profileUrl = lead.profileUrl || lead.profile_url;
+    const name = lead.name || 'Prospect';
+    const note = (lead.note || '').slice(0, 195);
+
+    if (!profileUrl) continue;
+
+    if (taskId) await logTaskEvent(taskId, `[${i + 1}/${leads.length}] Connecting with ${name}...`);
+
+    const res = await sendConnection(profileUrl, note, taskId);
+    if (res.success) {
+      results.successful++;
+      results.details.push({ profileUrl, name, success: true });
+    } else {
+      results.failed++;
+      results.details.push({ profileUrl, name, success: false, reason: res.message });
+    }
+
+    // Anti-detection spacing jitter between connection dispatches
+    if (i < leads.length - 1) {
+      const sleepMs = Math.floor(Math.random() * 6000 + 10000); // 10-16s safe pacing
+      if (taskId) await logTaskEvent(taskId, `⏳ Pacing delay ${Math.round(sleepMs / 1000)}s before next invitation (anti-detection)...`);
+      await new Promise(r => setTimeout(r, sleepMs));
+    }
+  }
+
+  if (taskId) await logTaskEvent(taskId, `🎉 Batch outreach complete: ${results.successful} sent, ${results.failed} failed/skipped.`);
+  return results;
+}
+
 const { BaseAgent } = require('../orchestrator/BaseAgent');
 const { agentRegistry } = require('../orchestrator/AgentRegistry');
 
@@ -453,8 +490,23 @@ class ConnectionAgent extends BaseAgent {
 
   async execute(context, payload) {
     const profileUrl = payload.profileUrl || payload.profile_url || '';
-    const note = payload.note || '';
+    const note = (payload.note || '').slice(0, 195);
     return await sendConnection(profileUrl, note, context.task.taskId);
+  }
+
+  async recover(context, error) {
+    return { recovered: false, retry: false, action: 'HALT', message: error.message };
+  }
+}
+
+class BatchConnectionAgent extends BaseAgent {
+  constructor() {
+    super('batch-connection-sender');
+  }
+
+  async execute(context, payload) {
+    const leads = payload.leads || [];
+    return await batchSendConnections(leads, context.task.taskId);
   }
 
   async recover(context, error) {
@@ -464,10 +516,13 @@ class ConnectionAgent extends BaseAgent {
 
 agentRegistry.register('SCOUT_LEADS', new NetworkingAgent());
 agentRegistry.register('SEND_CONNECT', new ConnectionAgent());
+agentRegistry.register('BATCH_CONNECT', new BatchConnectionAgent());
 
 module.exports = {
   scoutProspects,
   sendConnection,
+  batchSendConnections,
   NetworkingAgent,
   ConnectionAgent,
+  BatchConnectionAgent,
 };
