@@ -5,6 +5,11 @@
 
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const config = require('../config');
+const {
+  AIQuestionsOutputSchema,
+  AIFollowUpOutputSchema,
+  AIReportOutputSchema,
+} = require('../middleware/validate');
 
 let genAI = null;
 
@@ -780,9 +785,747 @@ Evaluate the candidate thoroughly. Return strictly valid JSON without markdown f
   }
 }
 
+// -------------------------------------------------------------
+// 5. Resilient Zod-Validated Gemini Invocation Helper
+// -------------------------------------------------------------
+async function callGeminiValidated(prompt, zodSchema, fallbackFn) {
+  const model = getGeminiModel();
+  if (!model) {
+    return { data: fallbackFn(), isFallback: true, validationIssues: [] };
+  }
+
+  const maxAttempts = 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const result = await model.generateContent(prompt);
+      const rawText = result.response.text().trim();
+      const cleanJson = rawText
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+
+      let parsed;
+      try {
+        parsed = JSON.parse(cleanJson);
+      } catch (jsonErr) {
+        // Attempt substring JSON extraction if surrounding prose leaked
+        const jsonMatch = cleanJson.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+        if (!jsonMatch) throw new Error(`Malformed JSON from AI: ${jsonErr.message}`);
+        parsed = JSON.parse(jsonMatch[1]);
+      }
+
+      const validation = zodSchema.safeParse(parsed);
+      if (validation.success) {
+        return { data: validation.data, isFallback: false, validationIssues: [] };
+      }
+
+      console.warn(
+        `[Gemini] Zod validation failed (attempt ${attempt}/${maxAttempts}):`,
+        validation.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ')
+      );
+      if (attempt === maxAttempts) {
+        return {
+          data: fallbackFn(),
+          isFallback: true,
+          validationIssues: validation.error.issues.map(i => i.message),
+        };
+      }
+    } catch (err) {
+      const isRateLimit = /429|quota|rate limit|resource_exhausted/i.test(err.message || '');
+      console.warn(`[Gemini] API call error (attempt ${attempt}/${maxAttempts}, rateLimit=${isRateLimit}):`, err.message);
+      if (attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, isRateLimit ? 1200 * attempt : 600));
+      }
+    }
+  }
+
+  return { data: fallbackFn(), isFallback: true, validationIssues: ['Fallback triggered after retries'] };
+}
+
+// -------------------------------------------------------------
+// 6. Personalized Interview Engine (Resume + JD + 5 Types)
+// -------------------------------------------------------------
+function extractResumeSignals(resumeContext = '', jobDescription = '') {
+  const combinedResume = (resumeContext || '').toLowerCase();
+  const combinedJD = (jobDescription || '').toLowerCase();
+
+  const SKILLS = [
+    'React', 'TypeScript', 'Node.js', 'Python', 'Go', 'PostgreSQL', 'MongoDB',
+    'Redis', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'Firebase', 'GraphQL',
+    'Microservices', 'System Design', 'SQL', 'CI/CD', 'Playwright', 'Kafka', 'Next.js'
+  ];
+
+  const matchedSkills = [];
+  const identifiedGaps = [];
+
+  for (const s of SKILLS) {
+    const regex = new RegExp(`\\b${s.toLowerCase().replace('+', '\\+')}\\b`, 'i');
+    const inResume = regex.test(combinedResume);
+    const inJD = regex.test(combinedJD);
+    if (inResume && (inJD || !combinedJD)) {
+      matchedSkills.push(s);
+    } else if (inJD && !inResume) {
+      identifiedGaps.push(s);
+    }
+  }
+
+  // Extract project-like phrases from resume
+  const projectHooks = [];
+  const lines = (resumeContext || '').split('\n').map(l => l.trim()).filter(l => l.length > 15 && l.length < 140);
+  for (const line of lines) {
+    if (/(?:built|architected|led|developed|designed|created|project|platform|engine|system)/i.test(line)) {
+      projectHooks.push(line.replace(/^[•\-*]\s*/, '').slice(0, 90));
+      if (projectHooks.length >= 3) break;
+    }
+  }
+
+  return {
+    matchedSkills: matchedSkills.length > 0 ? matchedSkills.slice(0, 8) : ['React', 'Node.js', 'System Design', 'SQL'],
+    identifiedGaps: identifiedGaps.length > 0 ? identifiedGaps.slice(0, 5) : ['High-Scale Concurrency Tradeoffs', 'Production Incident RCA'],
+    projectHooks: projectHooks.length > 0 ? projectHooks : ['End-to-end distributed web platform architecture'],
+  };
+}
+
+function buildFallbackPersonalizedInterview({
+  targetRole,
+  interviewType,
+  company,
+  companyType,
+  seniority,
+  resumeContext,
+  jobDescription,
+  count = 5,
+}) {
+  const signals = extractResumeSignals(resumeContext, jobDescription);
+  const compName = company || companyType || 'our engineering team';
+  const primarySkill = signals.matchedSkills[0] || 'distributed systems';
+  const secondarySkill = signals.matchedSkills[1] || 'SQL & database scaling';
+  const gapSkill = signals.identifiedGaps[0] || 'system observability';
+  const projectHook = signals.projectHooks[0] || 'your flagship production system';
+  const cleanSeniority = (seniority || 'Senior').split('(')[0].trim();
+  const roleLabel = targetRole.toLowerCase().includes(cleanSeniority.toLowerCase().split(' ')[0])
+    ? targetRole
+    : `${cleanSeniority} ${targetRole}`;
+
+  const banks = {
+    'Technical': [
+      {
+        id: 1,
+        question: `In a ${roleLabel} setting, how would you design a rate-limited, idempotent task queue in ${primarySkill} that survives worker crashes without duplicate execution?`,
+        category: 'Technical (System Design)',
+        difficulty: 'High',
+        evalCriteria: 'Idempotency keys, lease timeouts, atomic state transitions, and dead-letter queues.',
+        sourceHint: `Matched skill: ${primarySkill}`
+      },
+      {
+        id: 2,
+        question: `How do you diagnose and optimize a slow SQL / ${secondarySkill} query under 10x read-write load without sacrificing transactional integrity?`,
+        category: 'Technical (SQL & Performance)',
+        difficulty: 'Medium',
+        evalCriteria: 'EXPLAIN ANALYZE execution plans, composite indexing, connection pooling, read-replica routing.',
+        sourceHint: `Core skill: ${secondarySkill}`
+      },
+      {
+        id: 3,
+        question: `Given a target requirement around ${gapSkill}, how would you architect observability, graceful degradation, and zero-downtime deployment for a critical API?`,
+        category: 'Technical (DevOps & Reliability)',
+        difficulty: 'High',
+        evalCriteria: 'Structured logging, circuit breakers, canary/blue-green rollouts, SLO alerting.',
+        sourceHint: `JD gap focus: ${gapSkill}`
+      },
+      {
+        id: 4,
+        question: `Explain the time and space complexity tradeoffs when choosing between an LRU cache + HashMap vs a Trie or B-Tree index for real-time autocomplete search.`,
+        category: 'Technical (DSA)',
+        difficulty: 'Medium',
+        evalCriteria: 'O(1) lookups vs O(L) prefix matching, memory footprint, eviction policies.',
+        sourceHint: 'Role DSA evaluation'
+      },
+      {
+        id: 5,
+        question: `How do you secure authentication boundaries and prevent XSS, CSRF, or token leakage between a modern SPA frontend and Node.js/API services?`,
+        category: 'Technical (AppSec & Full-Stack)',
+        difficulty: 'Medium',
+        evalCriteria: 'HttpOnly SameSite cookies, CSP headers, JWT rotation, strict input validation.',
+        sourceHint: 'Full-stack security baseline'
+      }
+    ],
+    'Behavioral': [
+      {
+        id: 1,
+        question: `Tell me about a time as a ${seniority} engineer when you strongly disagreed with a technical architecture proposed by a peer or stakeholder. How did you handle the conflict?`,
+        category: 'Behavioral (Conflict & Ownership)',
+        difficulty: 'Medium',
+        evalCriteria: 'STAR framework, data-driven persuasion, empathy, and alignment on outcome.',
+        sourceHint: 'Leadership & conflict resolution'
+      },
+      {
+        id: 2,
+        question: `Describe a significant production failure or missed deadline you owned. What broke, how did you mitigate it, and what systemic fix prevented recurrence?`,
+        category: 'Behavioral (Failure & Accountability)',
+        difficulty: 'High',
+        evalCriteria: 'Blameless accountability, root-cause transparency, concrete systemic follow-through.',
+        sourceHint: 'Ownership under pressure'
+      },
+      {
+        id: 3,
+        question: `Share an example where requirements were ambiguous and shifting rapidly. How did you align your team and deliver measurable business impact?`,
+        category: 'Behavioral (Situational Judgment)',
+        difficulty: 'Medium',
+        evalCriteria: 'Proactive scoping, stakeholder checkpoints, incremental delivery, measurable Result.',
+        sourceHint: 'Ambiguity navigation'
+      },
+      {
+        id: 4,
+        question: `Tell me about a time you mentored a teammate or raised the engineering bar across your organization without formal authority.`,
+        category: 'Behavioral (Leadership & Teamwork)',
+        difficulty: 'Medium',
+        evalCriteria: 'Influence without authority, code review culture, documentation/tooling leverage.',
+        sourceHint: `${seniority} leadership signal`
+      },
+      {
+        id: 5,
+        question: `Walk me through a high-stakes tradeoff where you had to cut technical scope to hit a critical launch window. How did you pay down the tech debt afterward?`,
+        category: 'Behavioral (Pragmatism)',
+        difficulty: 'Medium',
+        evalCriteria: 'Risk assessment, explicit debt tracking, follow-up cleanup execution.',
+        sourceHint: 'Execution pragmatism'
+      }
+    ],
+    'HR / Screening': [
+      {
+        id: 1,
+        question: `Give me a concise 90-second walkthrough of your engineering journey and what motivates you to pursue this ${targetRole} role at ${compName}.`,
+        category: 'HR / Screening (Introduction)',
+        difficulty: 'Easy',
+        evalCriteria: 'Clear narrative arc, authentic motivation, direct relevance to role.',
+        sourceHint: 'Opening pitch'
+      },
+      {
+        id: 2,
+        question: `Where do you want to grow technically and professionally over the next 2–3 years, and how does ${compName} align with those career goals?`,
+        category: 'HR / Screening (Career Goals)',
+        difficulty: 'Easy',
+        evalCriteria: 'Realistic trajectory, alignment with company scale and engineering culture.',
+        sourceHint: 'Retention & growth fit'
+      },
+      {
+        id: 3,
+        question: `What are your current compensation expectations, notice period availability, and preferences regarding hybrid/remote or relocation logistics?`,
+        category: 'HR / Screening (Logistics & Comp)',
+        difficulty: 'Easy',
+        evalCriteria: 'Transparent, researched market range, clear notice timeline, flexibility.',
+        sourceHint: 'Screening readiness'
+      },
+      {
+        id: 4,
+        question: `What kind of engineering culture and manager feedback style brings out your best work?`,
+        category: 'HR / Screening (Culture Fit)',
+        difficulty: 'Easy',
+        evalCriteria: 'Self-awareness, collaborative mindset, constructive communication.',
+        sourceHint: 'Team compatibility'
+      },
+      {
+        id: 5,
+        question: `Why are you exploring new opportunities right now, and what top two criteria matter most in your next team?`,
+        category: 'HR / Screening (Motivation)',
+        difficulty: 'Easy',
+        evalCriteria: 'Positive framing toward growth/impact, clear priorities.',
+        sourceHint: 'Decision criteria'
+      }
+    ],
+    'Project Deep-Dive': [
+      {
+        id: 1,
+        question: `Looking at your background ("${projectHook}"), walk me through the end-to-end architecture. What was the hardest technical bottleneck you personally solved?`,
+        category: 'Project Deep-Dive (Architecture)',
+        difficulty: 'High',
+        evalCriteria: 'Deep ownership ("I" vs "we"), component boundaries, specific bottleneck resolution.',
+        sourceHint: 'Extracted from Resume'
+      },
+      {
+        id: 2,
+        question: `In that project, what major architectural or database tradeoff did you make (e.g. ${primarySkill} / consistency vs latency), and what would you redesign today?`,
+        category: 'Project Deep-Dive (Tradeoffs)',
+        difficulty: 'High',
+        evalCriteria: 'Balanced pros/cons analysis, intellectual honesty on hindsight improvements.',
+        sourceHint: `Stack focus: ${primarySkill}`
+      },
+      {
+        id: 3,
+        question: `What concrete metrics improved because of your work on ${projectHook}? How did you instrument and verify those numbers in production?`,
+        category: 'Project Deep-Dive (Metrics & Verification)',
+        difficulty: 'Medium',
+        evalCriteria: 'Telemetry, benchmarking methodology, business/latency KPIs.',
+        sourceHint: 'Quantified impact check'
+      },
+      {
+        id: 4,
+        question: `Walk through an edge case or failure mode in that project (network timeout, race condition, or bad input). How did your design handle recovery?`,
+        category: 'Project Deep-Dive (Edge Cases)',
+        difficulty: 'High',
+        evalCriteria: 'Retry/backoff, schema validation, fallback state, observability.',
+        sourceHint: 'Production resilience'
+      },
+      {
+        id: 5,
+        question: `If user traffic on that project suddenly grew 50x overnight, which component would fail first and how would you re-architect it?`,
+        category: 'Project Deep-Dive (Scale Limit)',
+        difficulty: 'High',
+        evalCriteria: 'Bottleneck identification (DB locks, single-node memory, sync I/O) and scaling plan.',
+        sourceHint: 'Scalability stress-test'
+      }
+    ],
+    'Company-Specific': [
+      {
+        id: 1,
+        question: `Based on ${compName}'s ${companyType} profile and this ${targetRole} JD, how would you apply your experience in ${primarySkill} during your first 90 days?`,
+        category: 'Company-Specific (Role Alignment)',
+        difficulty: 'Medium',
+        evalCriteria: '30-60-90 clarity, alignment with JD priorities and company stage.',
+        sourceHint: `Target: ${compName}`
+      },
+      {
+        id: 2,
+        question: `${compName} operates as a ${companyType} organization requiring ${seniority} execution. How do you balance shipping velocity against long-term architectural rigor?`,
+        category: 'Company-Specific (Stage & Culture)',
+        difficulty: 'Medium',
+        evalCriteria: 'Stage-appropriate engineering judgment, iterative shipping discipline.',
+        sourceHint: `Company type: ${companyType}`
+      },
+      {
+        id: 3,
+        question: `Our JD highlights ${gapSkill} alongside ${secondarySkill}. Describe how you bridge unfamiliar domain requirements quickly on a production team.`,
+        category: 'Company-Specific (JD Gap Probe)',
+        difficulty: 'High',
+        evalCriteria: 'Learning velocity, transferable systems fundamentals, pragmatic ramp-up.',
+        sourceHint: `JD gap focus: ${gapSkill}`
+      },
+      {
+        id: 4,
+        question: `Imagine ${compName} is launching a flagship customer-facing feature tied to this ${targetRole} mandate. How would you partner with Product to de-risk technical delivery?`,
+        category: 'Company-Specific (Execution)',
+        difficulty: 'Medium',
+        evalCriteria: 'Cross-functional scoping, incremental milestones, rollout safety.',
+        sourceHint: 'JD delivery scenario'
+      },
+      {
+        id: 5,
+        question: `What specific technical or product challenge do you think ${compName} faces at its current scale, and how does your background help solve it?`,
+        category: 'Company-Specific (Industry Insight)',
+        difficulty: 'High',
+        evalCriteria: 'Domain awareness, proactive architectural insight.',
+        sourceHint: 'Strategic preparation'
+      }
+    ]
+  };
+
+  const selectedList = (banks[interviewType] || banks['Technical']).slice(0, count);
+  return {
+    analysis: {
+      matchedSkills: signals.matchedSkills,
+      identifiedGaps: signals.identifiedGaps,
+      projectHooks: signals.projectHooks,
+      tailoringStrategy: `Tailored ${count} ${interviewType} questions for ${roleLabel} at ${compName} (${companyType}).`,
+    },
+    questions: selectedList,
+  };
+}
+
+async function generatePersonalizedInterview(params) {
+  const {
+    targetRole = 'Senior Full Stack Engineer',
+    interviewType = 'Technical',
+    company = '',
+    companyType = 'High-Growth Tech',
+    seniority = 'Senior',
+    language = 'English',
+    resumeContext = '',
+    jobDescription = '',
+    count = 5,
+  } = params;
+
+  const fallbackFn = () => buildFallbackPersonalizedInterview(params);
+
+  const prompt = `
+You are an elite interview strategist and principal hiring committee interviewer.
+Perform a Resume + Job Description analysis and generate ${count} personalized ${interviewType} interview questions.
+
+Session Parameters:
+- Target Role: ${targetRole}
+- Interview Type: ${interviewType}
+- Company: ${company || 'Target Company'} (${companyType})
+- Seniority: ${seniority}
+- Language: ${language}
+
+Candidate Resume Context:
+"""
+${(resumeContext || 'Not provided — infer standard baseline for target role.').slice(0, 4500)}
+"""
+
+Target Job Description:
+"""
+${(jobDescription || 'Not provided — infer modern industry requirements for target role.').slice(0, 4500)}
+"""
+
+Interview Type Focus Rules:
+- Technical: DSA, system design, SQL, frontend/backend architecture, DevOps, or role-specific engineering depth.
+- Behavioral: Leadership, conflict, teamwork, failure, ownership, situational judgment (STAR).
+- HR / Screening: Introduction, career goals, salary expectations, notice period, relocation, company cultural fit.
+- Project Deep-Dive: Explicitly reference projects/systems from the candidate's resume, probing architecture decisions, tradeoffs, metrics, and challenges.
+- Company-Specific: Tailor deeply to the job description, company industry/type, seniority level, and realistic interview stage challenges.
+
+Return STRICTLY valid JSON matching this schema without markdown fences:
+{
+  "analysis": {
+    "matchedSkills": ["skill1", "skill2"],
+    "identifiedGaps": ["gap1", "gap2"],
+    "projectHooks": ["specific resume project/system referenced"],
+    "tailoringStrategy": "1-sentence summary of how questions were personalized"
+  },
+  "questions": [
+    {
+      "id": 1,
+      "question": "Clear realistic interview question",
+      "category": "${interviewType}",
+      "difficulty": "Easy" | "Medium" | "High",
+      "evalCriteria": "Specific criteria evaluated",
+      "sourceHint": "Why this question was chosen (e.g. Resume Project X or JD Gap Y)"
+    }
+  ]
+}
+`;
+
+  const { data, isFallback, validationIssues } = await callGeminiValidated(prompt, AIQuestionsOutputSchema, fallbackFn);
+  return {
+    ...data,
+    questions: data.questions.slice(0, count),
+    isFallback,
+    validationIssues,
+  };
+}
+
+// -------------------------------------------------------------
+// 7. Live Conversational Follow-Up Generator
+// -------------------------------------------------------------
+function buildFallbackFollowUp({ interviewType, currentQuestion, candidateAnswer }) {
+  const words = (candidateAnswer || '').trim().split(/\s+/).filter(Boolean).length;
+  const hasMetrics = /(\d+%|\$\d+|\b\d+x\b|\bms\b|\bseconds?\b|\bqps\b)/i.test(candidateAnswer || '');
+
+  if (words < 20) {
+    return {
+      needsFollowUp: true,
+      followUpQuestion: 'Could you expand on that with a concrete example—specifically walking through the constraints you faced and your personal actions?',
+      rationale: 'Initial response was brief; probing for concrete depth and individual ownership.'
+    };
+  }
+
+  if (interviewType === 'Behavioral' || interviewType === 'HR / Screening') {
+    return {
+      needsFollowUp: true,
+      followUpQuestion: hasMetrics
+        ? 'Looking back on that outcome, how did that experience change how you collaborate with stakeholders or handle similar situations today?'
+        : 'What was the measurable outcome or impact of your actions, and what would you do differently if faced with that situation again?',
+      rationale: 'Probing STAR Result phase and reflective learning.'
+    };
+  }
+
+  if (interviewType === 'Project Deep-Dive' || interviewType === 'Technical' || interviewType === 'Company-Specific') {
+    return {
+      needsFollowUp: true,
+      followUpQuestion: hasMetrics
+        ? 'If that system experienced a sudden 10x spike or a downstream dependency timeout, what single point of failure would you address first?'
+        : 'What alternative architectural approach did you evaluate and reject there, and what metrics validated your final choice?',
+      rationale: 'Testing architectural tradeoffs, failure modes, and quantitative validation.'
+    };
+  }
+
+  return {
+    needsFollowUp: true,
+    followUpQuestion: 'What key tradeoff or risk did you prioritize in that decision, and how did you verify it worked as intended?',
+    rationale: 'Standard depth probe.'
+  };
+}
+
+async function generateLiveFollowUp(params) {
+  const {
+    targetRole = 'Senior Full Stack Engineer',
+    interviewType = 'Technical',
+    currentQuestion,
+    candidateAnswer,
+    conversationHistory = [],
+  } = params;
+
+  const fallbackFn = () => buildFallbackFollowUp(params);
+
+  const prompt = `
+You are conducting a live realistic ${interviewType} interview for a ${targetRole} candidate.
+You just asked: "${currentQuestion}"
+
+The candidate answered:
+"""
+${(candidateAnswer || '').slice(0, 3000)}
+"""
+
+Recent conversation context:
+${JSON.stringify(conversationHistory.slice(-4))}
+
+Decide whether a realistic interviewer would ask a sharp follow-up question to probe deeper into vague claims, architectural tradeoffs, edge cases, or missing STAR results.
+Return STRICTLY valid JSON without markdown fences:
+{
+  "needsFollowUp": true | false,
+  "followUpQuestion": "Concise, natural conversational follow-up question (1-2 sentences max)",
+  "rationale": "Brief reason why this probe matters"
+}
+`;
+
+  const { data, isFallback } = await callGeminiValidated(prompt, AIFollowUpOutputSchema, fallbackFn);
+  return { ...data, isFallback };
+}
+
+// -------------------------------------------------------------
+// 8. Comprehensive Post-Interview Feedback Report
+//    (Strictly separates Observable Content Quality vs Voice Delivery)
+// -------------------------------------------------------------
+function computeVoiceDeliveryIndicators(mode, sessionTurns = []) {
+  if (mode !== 'audio') {
+    return null;
+  }
+
+  let totalWords = 0;
+  let totalDurationSec = 0;
+  let fillerWordCount = 0;
+
+  for (const turn of sessionTurns) {
+    const combinedText = `${turn.answer || ''} ${(turn.followUps || []).map(f => f.answer || '').join(' ')}`.trim();
+    const words = combinedText.split(/\s+/).filter(Boolean);
+    totalWords += words.length;
+    totalDurationSec += Math.max(5, Number(turn.durationSec) || Math.round(words.length / 2.2));
+    const fillers = combinedText.match(/\b(um|uh|er|like|you know|actually|basically|literally)\b/gi);
+    if (fillers) fillerWordCount += fillers.length;
+  }
+
+  const minutes = Math.max(0.25, totalDurationSec / 60);
+  const wordsPerMinute = Math.min(240, Math.max(60, Math.round(totalWords / minutes)));
+
+  let pacingAssessment = 'Measured & Conversational (110–155 WPM)';
+  if (wordsPerMinute > 165) pacingAssessment = 'Fast-Paced (Consider strategic pauses for emphasis)';
+  else if (wordsPerMinute < 105) pacingAssessment = 'Deliberate / Slow (Consider tightening response flow)';
+
+  return {
+    measuredFromAudio: true,
+    totalDurationSec,
+    totalSpokenWords: totalWords,
+    wordsPerMinute,
+    fillerWordCount,
+    pacingAssessment,
+    note: 'Voice delivery indicators reflect observable speaking pace, duration, and filler frequency — not psychological confidence.'
+  };
+}
+
+function buildFallbackComprehensiveReport({ targetRole, company, interviewType, mode, sessionTurns }) {
+  const turnFeedback = sessionTurns.map((turn, idx) => {
+    const ans = (turn.answer || '').trim();
+    const words = ans.split(/\s+/).filter(Boolean).length;
+    const hasMetrics = /(\d+%|\$\d+|\b\d+x\b|\bms\b|\bseconds?\b)/i.test(ans);
+    const hasStructure = /(situation|context|problem|architecture|tradeoff|because|result|outcome|impact)/i.test(ans);
+
+    let score = 68;
+    if (words >= 25) score += 10;
+    if (words >= 50) score += 5;
+    if (hasMetrics) score += 8;
+    if (hasStructure) score += 6;
+    score = Math.min(96, Math.max(55, score));
+
+    const isBehavioral = interviewType === 'Behavioral' || interviewType === 'HR / Screening';
+    const frameworkLabel = isBehavioral ? 'STAR Framework (Situation, Task, Action, Result)' : 'Context -> Architecture -> Tradeoffs -> Quantified Outcome';
+
+    const improvedAnswer = isBehavioral
+      ? `[Situation & Task] While leading a high-priority release at my previous team, we faced tight cross-team dependencies and scope ambiguity. My task was to align stakeholders and deliver reliably.\n[Action] I facilitated a technical scoping session, broke the deliverable into incremental milestones, and established automated verification gates.\n[Result] We shipped 2 days ahead of schedule with zero post-release P1 incidents and improved team sprint predictability by 25%.`
+      : `[Context] To address "${turn.question.slice(0, 65)}...", I first establish clear throughput, latency, and consistency SLAs.\n[Architecture & Tradeoffs] I separate synchronous user-facing validation from asynchronous worker processing via an idempotent queue, trading strict synchronous blocking for higher resilience and horizontal scalability.\n[Outcome] In production, this pattern eliminated duplicate executions, kept p99 latency under 120ms, and allowed safe retries during downstream outages.`;
+
+    return {
+      questionIndex: idx,
+      question: turn.question,
+      userAnswer: ans || '(No written/transcribed response recorded)',
+      score,
+      critique: words < 25
+        ? 'Answer was concise but lacked concrete supporting detail and measurable outcome.'
+        : hasMetrics
+          ? 'Strong response incorporating concrete specifics; tighten the transition from problem framing to outcome.'
+          : 'Solid conceptual structure; adding explicit metrics (%, latency, scale) will elevate impact.',
+      improvedAnswer,
+      improvementFramework: frameworkLabel,
+    };
+  });
+
+  const avgScore = Math.round(turnFeedback.reduce((sum, t) => sum + t.score, 0) / Math.max(1, turnFeedback.length));
+  const clarity = Math.min(95, avgScore + 2);
+  const structureStar = Math.min(95, avgScore - 1);
+  const technicalDepth = interviewType === 'HR / Screening' ? Math.min(92, avgScore) : Math.min(95, avgScore - 2);
+  const relevance = Math.min(96, avgScore + 3);
+  const examplesAndMetrics = sessionTurns.some(t => /(\d+%|\$\d+|\b\d+x\b)/i.test(t.answer || '')) ? Math.min(94, avgScore + 2) : Math.max(62, avgScore - 10);
+
+  let simulatedReadinessSignal = 'Solid Performance (Hire Benchmark)';
+  if (avgScore >= 87) simulatedReadinessSignal = 'Strong Performance (Strong Hire Benchmark)';
+  else if (avgScore < 72) simulatedReadinessSignal = 'Foundational (Needs Targeted Practice)';
+  else if (avgScore < 79) simulatedReadinessSignal = 'Developing (Leaning Benchmark)';
+
+  return {
+    simulatedReadinessSignal,
+    disclaimer: 'Simulated AI Practice Feedback — Generated for interview preparation and coaching purposes only. This does not represent an actual employer hiring decision.',
+    overallScore: avgScore,
+    contentMetrics: {
+      clarity,
+      structureStar,
+      technicalDepth,
+      relevance,
+      examplesAndMetrics,
+    },
+    executiveSummary: `In this ${interviewType} practice session for ${targetRole}${company ? ` (${company})` : ''}, you achieved a simulated score of ${avgScore}/100 across ${sessionTurns.length} question(s). Your strongest signal was content relevance (${relevance}%), while adding explicit quantified results (${examplesAndMetrics}%) represents the highest-leverage opportunity to reach Strong Hire benchmark.`,
+    strengths: [
+      `Maintained strong relevance to ${targetRole} expectations throughout the ${interviewType} round.`,
+      `Communicated clearly using domain-appropriate engineering and problem-solving terminology.`,
+    ],
+    areasForImprovement: [
+      'Anchor every technical decision or behavioral story with explicit before/after metrics (latency, revenue, reliability, or time saved).',
+      'Lead answers with a 1-sentence executive summary before diving into step-by-step execution details.',
+    ],
+    turnFeedback,
+    practicePlan: {
+      focusAreas: [
+        `${interviewType} Answer Structuring (${interviewType === 'Behavioral' ? 'STAR Method' : 'Tradeoffs & Failure Modes'})`,
+        'Quantifying Impact & System Scale Metrics',
+        'Handling Live Follow-Up Probing Concisely',
+      ],
+      drills: [
+        {
+          dayOrPhase: 'Days 1–2',
+          topic: 'Quantified Storytelling Drill',
+          exercise: 'Rewrite your top 3 resume project bullets using Action -> Architecture Tradeoff -> Verified Metric format.',
+        },
+        {
+          dayOrPhase: 'Days 3–4',
+          topic: `${interviewType} Deep-Dive Simulation`,
+          exercise: `Practice 2 timed 3-minute responses on ${targetRole} edge cases, focusing on what could fail at 10x scale.`,
+        },
+        {
+          dayOrPhase: 'Days 5–7',
+          topic: 'Full Dress Rehearsal',
+          exercise: 'Run a full 5-question Voice Mock Interview with live follow-ups and verify WPM stays between 120–150 WPM.',
+        },
+      ],
+      likelyNextQuestions: [
+        `What single technical decision in your most recent project would you redesign today if starting from scratch?`,
+        `Walk me through how you debugged a subtle concurrency, state, or data consistency issue in production.`,
+        `Tell me about a time you pushed back on scope or timeline to protect system quality.`,
+      ],
+      revisionChecklist: [
+        'Prepare 3 versatile STAR stories covering Conflict, Production Failure, and Cross-Team Leadership.',
+        'Review key tradeoffs: SQL vs NoSQL, Sync vs Async queues, Caching invalidation strategies.',
+        'Rehearse a crisp 90-second self-introduction tailored directly to the target JD.',
+      ],
+    },
+  };
+}
+
+async function generateComprehensiveInterviewReport(params) {
+  const {
+    targetRole = 'Senior Full Stack Engineer',
+    company = '',
+    interviewType = 'Technical',
+    mode = 'text',
+    sessionTurns = [],
+    resumeContext = '',
+    jobDescription = '',
+  } = params;
+
+  const fallbackFn = () => buildFallbackComprehensiveReport(params);
+
+  const prompt = `
+You are an expert interview coaching panel synthesizing a completed ${interviewType} mock interview session for ${targetRole}${company ? ` at ${company}` : ''}.
+Response Mode Used: ${mode}
+
+Session Transcript Turns:
+${JSON.stringify(sessionTurns).slice(0, 8000)}
+
+Resume & JD Context:
+Resume: ${(resumeContext || 'N/A').slice(0, 1500)}
+JD: ${(jobDescription || 'N/A').slice(0, 1500)}
+
+CRITICAL EVALUATION RELIABILITY RULES:
+1. Evaluate ONLY observable content quality metrics: clarity, structureStar, technicalDepth, relevance, examplesAndMetrics (each integer 0-100). NEVER invent psychological "confidence" scores from text.
+2. Frame "simulatedReadinessSignal" strictly as one of:
+   - "Strong Performance (Strong Hire Benchmark)"
+   - "Solid Performance (Hire Benchmark)"
+   - "Developing (Leaning Benchmark)"
+   - "Foundational (Needs Targeted Practice)"
+3. For each turn in "turnFeedback", write a strong, specific "improvedAnswer" using STAR (if Behavioral/HR) or Context -> Architecture -> Tradeoffs -> Outcome (if Technical/Project Deep-Dive).
+4. Provide a realistic, actionable "practicePlan" with drills, likely follow-up questions, and revision checklist.
+
+Return STRICTLY valid JSON without markdown fences:
+{
+  "simulatedReadinessSignal": "Solid Performance (Hire Benchmark)",
+  "disclaimer": "Simulated AI Practice Feedback — Generated for interview preparation and coaching purposes only. This does not represent an actual employer hiring decision.",
+  "overallScore": 84,
+  "contentMetrics": {
+    "clarity": 85,
+    "structureStar": 82,
+    "technicalDepth": 86,
+    "relevance": 88,
+    "examplesAndMetrics": 78
+  },
+  "executiveSummary": "...",
+  "strengths": ["...", "..."],
+  "areasForImprovement": ["...", "..."],
+  "turnFeedback": [
+    {
+      "questionIndex": 0,
+      "question": "...",
+      "userAnswer": "...",
+      "score": 84,
+      "critique": "...",
+      "improvedAnswer": "...",
+      "improvementFramework": "STAR / Structured Technical"
+    }
+  ],
+  "practicePlan": {
+    "focusAreas": ["...", "..."],
+    "drills": [
+      { "dayOrPhase": "Days 1-2", "topic": "...", "exercise": "..." }
+    ],
+    "likelyNextQuestions": ["...", "..."],
+    "revisionChecklist": ["...", "..."]
+  }
+}
+`;
+
+  const { data, isFallback, validationIssues } = await callGeminiValidated(prompt, AIReportOutputSchema, fallbackFn);
+
+  // Strictly separate Voice Delivery Indicators (null in text mode, computed ONLY for voice)
+  const deliveryIndicators = computeVoiceDeliveryIndicators(mode, sessionTurns);
+
+  return {
+    ...data,
+    mode,
+    deliveryIndicators,
+    deliveryNote: mode === 'audio'
+      ? 'Observable acoustic/delivery metrics computed from spoken duration and transcript.'
+      : 'Text Mode — Vocal delivery indicators not measured from written text alone.',
+    isFallback,
+    validationIssues,
+  };
+}
+
 module.exports = {
   parseResume,
   tailorCoverLetter,
   generateInterviewQuestions,
   evaluateInterviewAnswer,
+  callGeminiValidated,
+  generatePersonalizedInterview,
+  generateLiveFollowUp,
+  generateComprehensiveInterviewReport,
+  computeVoiceDeliveryIndicators,
 };

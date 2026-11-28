@@ -40,7 +40,7 @@ export default function Topbar({
     dashboard: { title: 'Executive Overview', desc: 'Real-time automation telemetry, match performance & cloud queue' },
     jobs: { title: 'AI Job Scout', desc: 'Auto-scrapes LinkedIn Easy Apply roles & calculates deep profile match scores' },
     applications: { title: 'Applications Kanban', desc: 'End-to-end recruitment pipeline with automated audit proofs' },
-    'mock-interview': { title: 'AI Mock Interview Studio', desc: 'Interactive interview practice via voice audio recording or text format with real-time Gemini evaluation' },
+    'mock-interview': { title: 'AI Mock Interview Suite', desc: 'Resume & JD personalized interviews with live follow-ups, voice/text modes, STAR coaching & replay' },
     'resume-studio': { title: 'Gemini Resume & Cover Letter Studio', desc: 'ATS resume parsing, skills extraction, and personalized tailored cover letter generation' },
     networking: { title: 'Recruiter CRM & Outreach', desc: 'Automated 1-on-1 personalized networking with 200-char AI notes' },
     content: { title: 'Viral Content Studio', desc: 'Algorithmic LinkedIn posts + Gemini AI generated visual banners' },

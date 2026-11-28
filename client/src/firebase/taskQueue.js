@@ -11,9 +11,20 @@ import {
   limit, 
   serverTimestamp 
 } from 'firebase/firestore';
-import { db } from './config';
+import { db, auth } from './config';
 
 const SERVER_BASE_URL = 'http://localhost:5000';
+
+async function getAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    if (auth && auth.currentUser) {
+      const token = await auth.currentUser.getIdToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+  } catch (_) {}
+  return headers;
+}
 
 // -------------------------------------------------------------
 // Enqueue a Task for the Worker Agent
@@ -377,4 +388,102 @@ export async function generatePostCopyApi(topic, tone = 'Visionary Thought Leade
   }
 
   return `Breaking down the shift in high-performance engineering:\n\nTopic: ${topic}\nTone: ${tone}\n\n1. Stop building single-point monoliths\n2. Adopt real-time decoupled event queues\n3. Leverage autonomous agent loops for repetitive toil\n\nThe developers winning right now aren't typing faster—they are orchestrating smarter systems.\n\nDrop your thoughts below 👇\n\n#SoftwareEngineering #AI #TechLeadership #CareerGrowth`;
+}
+
+// -------------------------------------------------------------
+// AI Mock Interview Suite APIs (Resume + JD, Follow-ups, Reports, User-Scoped Sessions)
+// -------------------------------------------------------------
+export async function generatePersonalizedQuestionsApi(params) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`${SERVER_BASE_URL}/api/interview/personalized-questions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function generateLiveFollowUpApi(params) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`${SERVER_BASE_URL}/api/interview/follow-up`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function generateComprehensiveReportApi(params) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`${SERVER_BASE_URL}/api/interview/comprehensive-report`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function saveInterviewSessionApi(sessionData) {
+  // Never transmit raw audio blobs to shared server/Firestore unless explicitly kept locally
+  const sanitizedForCloud = {
+    ...sessionData,
+    turns: (sessionData.turns || []).map(({ audioUrl, audioBlob, ...rest }) => rest),
+  };
+
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch(`${SERVER_BASE_URL}/api/interview/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(sanitizedForCloud),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.session) return data.session;
+    }
+  } catch (e) {
+    console.warn('Server session save notice, caching locally:', e.message);
+  }
+
+  // Scoped local fallback keyed cleanly
+  const uid = auth?.currentUser?.uid || 'local_user';
+  const storageKey = `linkedai_interview_sessions_${uid}`;
+  const existing = JSON.parse(localStorage.getItem(storageKey) || '[]');
+  const updated = [sanitizedForCloud, ...existing.filter(s => s.id !== sanitizedForCloud.id)].slice(0, 25);
+  localStorage.setItem(storageKey, JSON.stringify(updated));
+  return sanitizedForCloud;
+}
+
+export async function fetchInterviewSessionsApi() {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch(`${SERVER_BASE_URL}/api/interview/sessions`, { headers });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.sessions)) return data.sessions;
+    }
+  } catch (_) {}
+
+  const uid = auth?.currentUser?.uid || 'local_user';
+  const storageKey = `linkedai_interview_sessions_${uid}`;
+  return JSON.parse(localStorage.getItem(storageKey) || '[]');
+}
+
+export async function deleteInterviewSessionApi(sessionId) {
+  try {
+    const headers = await getAuthHeaders();
+    await fetch(`${SERVER_BASE_URL}/api/interview/sessions/${sessionId}`, {
+      method: 'DELETE',
+      headers,
+    });
+  } catch (_) {}
+
+  const uid = auth?.currentUser?.uid || 'local_user';
+  const storageKey = `linkedai_interview_sessions_${uid}`;
+  const existing = JSON.parse(localStorage.getItem(storageKey) || '[]');
+  localStorage.setItem(storageKey, JSON.stringify(existing.filter(s => s.id !== sessionId)));
+  return true;
 }

@@ -26,11 +26,20 @@ const {
   parseResume, 
   tailorCoverLetter, 
   generateInterviewQuestions, 
-  evaluateInterviewAnswer 
+  evaluateInterviewAnswer,
+  generatePersonalizedInterview,
+  generateLiveFollowUp,
+  generateComprehensiveInterviewReport,
 } = require('./agents/geminiService');
 const { generateConnectionNote, generatePost } = require('./agents/aiService');
 const { authenticateFirebaseUser } = require('./middleware/auth');
-const { validateHttpBody, TaskDispatchSchema } = require('./middleware/validate');
+const { 
+  validateHttpBody, 
+  TaskDispatchSchema,
+  PersonalizedInterviewRequestSchema,
+  FollowUpRequestSchema,
+  ComprehensiveReportRequestSchema,
+} = require('./middleware/validate');
 const { agentOrchestrator } = require('./orchestrator/AgentOrchestrator');
 const { logger } = require('./utils/logger');
 
@@ -218,8 +227,9 @@ app.post('/api/interview/questions', async (req, res) => {
   }
 });
 
-// 5. Mock Interview: Evaluate Answer (Record Audio or Text Format)
+// 5. Mock Interview: Evaluate Answer (Record Audio or Text Format - Strict Temp Audio Purge)
 app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => {
+  const uploadedAudioPath = req.file ? req.file.path : null;
   try {
     const { question, answerText, targetRole, evalCriteria } = req.body;
     let finalAnswer = answerText || '';
@@ -228,7 +238,7 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
     if (req.file) {
       console.log(`🎙️ [Audio] Received voice interview recording: ${req.file.filename} (${req.file.size} bytes)`);
       if (!finalAnswer) {
-        finalAnswer = `[Voice Response Recorded: ${req.file.originalname} - Successfully stored in secure audit vault]`;
+        finalAnswer = `[Voice Response Recorded]`;
       }
     }
 
@@ -247,10 +257,122 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
     res.json({ 
       success: true, 
       evaluation,
-      audioStored: Boolean(req.file)
+      audioPurgedFromServer: Boolean(uploadedAudioPath),
     });
   } catch (err) {
     console.error('Error in /api/interview/evaluate:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  } finally {
+    // Privacy safeguard: always purge temporary uploaded audio from server disk
+    if (uploadedAudioPath && fs.existsSync(uploadedAudioPath)) {
+      try { fs.unlinkSync(uploadedAudioPath); } catch (_) {}
+    }
+  }
+});
+
+// 5a. AI Mock Interview: Personalized Resume + JD Analysis & 5 Interview Types
+app.post('/api/interview/personalized-questions', validateHttpBody(PersonalizedInterviewRequestSchema), async (req, res) => {
+  try {
+    console.log(`🤖 [AI Interview] Generating ${req.validatedBody.interviewType} questions for ${req.validatedBody.targetRole}...`);
+    const result = await generatePersonalizedInterview(req.validatedBody);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Error in /api/interview/personalized-questions:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5b. AI Mock Interview: Live Conversational Follow-Up Question
+app.post('/api/interview/follow-up', validateHttpBody(FollowUpRequestSchema), async (req, res) => {
+  try {
+    const result = await generateLiveFollowUp(req.validatedBody);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Error in /api/interview/follow-up:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5c. AI Mock Interview: Comprehensive Post-Interview Feedback Report & Practice Plan
+app.post('/api/interview/comprehensive-report', validateHttpBody(ComprehensiveReportRequestSchema), async (req, res) => {
+  try {
+    console.log(`📊 [AI Interview] Generating comprehensive feedback report (${req.validatedBody.mode} mode)...`);
+    const report = await generateComprehensiveInterviewReport(req.validatedBody);
+    res.json({ success: true, report });
+  } catch (err) {
+    console.error('Error in /api/interview/comprehensive-report:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5d. User-Scoped Interview Session History (Firestore + Ownership Enforcement)
+const localUserSessions = new Map();
+
+app.get('/api/interview/sessions', authenticateFirebaseUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    if (db) {
+      const snap = await db.collection('interview_sessions')
+        .where('userId', '==', uid)
+        .limit(30)
+        .get();
+      const sessions = snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+      return res.json({ success: true, sessions });
+    }
+    res.json({ success: true, sessions: localUserSessions.get(uid) || [] });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/interview/sessions', authenticateFirebaseUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const sessionId = req.body.id || `int_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const sessionPayload = {
+      ...req.body,
+      id: sessionId,
+      userId: uid, // Force server-verified ownership
+      createdAt: req.body.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (db) {
+      await db.collection('interview_sessions').doc(sessionId).set(sessionPayload, { merge: true });
+    } else {
+      const list = localUserSessions.get(uid) || [];
+      localUserSessions.set(uid, [sessionPayload, ...list.filter(s => s.id !== sessionId)]);
+    }
+    res.json({ success: true, session: sessionPayload });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/interview/sessions/:id', authenticateFirebaseUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const { id } = req.params;
+
+    if (db) {
+      const docRef = db.collection('interview_sessions').doc(id);
+      const docSnap = await docRef.get();
+      if (!docSnap.exists) {
+        return res.status(404).json({ error: 'Interview session not found.' });
+      }
+      if (docSnap.data().userId !== uid) {
+        return res.status(403).json({ error: 'Forbidden: You can only delete your own interview sessions.' });
+      }
+      await docRef.delete();
+      return res.json({ success: true, deletedId: id });
+    }
+
+    const list = localUserSessions.get(uid) || [];
+    localUserSessions.set(uid, list.filter(s => s.id !== id));
+    res.json({ success: true, deletedId: id });
+  } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
