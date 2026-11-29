@@ -1,25 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Settings as SettingsIcon, 
   Save, 
   KeyRound, 
   ShieldCheck, 
   FileText, 
   CheckCircle2, 
-  AlertCircle,
-  HelpCircle,
-  FolderOpen,
   Loader2,
-  Database,
-  Lock,
-  Sparkles,
   Bell,
   Send,
-  TrendingUp,
-  Activity
+  TrendingUp
 } from 'lucide-react';
 import { updateAnswerBank, enqueueTask } from '../firebase/taskQueue';
-import { getSavedFirebaseProjectId, saveFirebaseProjectId } from '../firebase/config';
 
 export default function Settings({ settings = {}, onOpenTerminal }) {
   const [formData, setFormData] = useState({
@@ -38,9 +29,6 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
     headline: 'Senior Full Stack Software Engineer',
     skills: 'React, Node.js, TypeScript, Python, Firebase, Cloud Architecture, PostgreSQL, SQL',
   });
-
-  const [firebaseProject, setFirebaseProject] = useState(getSavedFirebaseProjectId());
-  const [firebaseSaved, setFirebaseSaved] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -100,16 +88,6 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
     }
   };
 
-  const handleSaveFirebase = (e) => {
-    e.preventDefault();
-    saveFirebaseProjectId(firebaseProject);
-    setFirebaseSaved(true);
-    setTimeout(() => {
-      setFirebaseSaved(false);
-      window.location.reload();
-    }, 1500);
-  };
-
   const handleLaunchLoginHelper = async () => {
     setIsTriggeringLogin(true);
     try {
@@ -125,44 +103,6 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto">
-      {/* Firebase Cloud Project Configuration */}
-      <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
-        <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
-          <Database className="w-5 h-5 text-emerald-400" />
-          <div>
-            <h3 className="font-bold text-white text-base">Firebase Cloud Backend Project</h3>
-            <p className="text-xs text-slate-400">
-              Configure or change your Cloud Firebase Project ID dynamically without modifying source code.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleSaveFirebase} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
-          <div className="flex-1">
-            <label className="block text-xs font-semibold text-slate-300 mb-1">Firebase Project ID</label>
-            <input
-              type="text"
-              value={firebaseProject}
-              onChange={(e) => setFirebaseProject(e.target.value)}
-              placeholder="e.g. your-new-firebase-project-id"
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
-              required
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-md shadow-emerald-600/30 transition-all cursor-pointer shrink-0"
-          >
-            {firebaseSaved ? 'Updated & Reloading...' : 'Update Project ID'}
-          </button>
-        </form>
-
-        <p className="text-[11px] text-slate-500">
-          * Note: You can create a free Firebase project at console.firebase.google.com and paste your project ID here whenever you are ready.
-        </p>
-      </div>
-
       {/* Answer Bank Form */}
       <form onSubmit={handleSave} className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-6 shadow-xl">
         <div className="flex items-center justify-between pb-4 border-b border-slate-800">
@@ -349,95 +289,6 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
           </div>
         </div>
       </form>
-
-      {/* Strict Security Measures & Privacy Protocols */}
-      <div className="glass-panel p-6 rounded-2xl border border-blue-500/30 space-y-4 shadow-xl bg-gradient-to-br from-slate-900/90 via-slate-900/60 to-blue-950/20">
-        <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
-          <Lock className="w-5 h-5 text-cyan-400" />
-          <div>
-            <h3 className="font-bold text-white text-base">Strict Security Measures & Data Privacy Protocols</h3>
-            <p className="text-xs text-slate-400">
-              Military-grade isolation and zero cleartext credential storage.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
-            <div className="text-slate-200 font-bold flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Zero-Password Storage</span>
-            </div>
-            <p className="text-slate-400 text-[11px] leading-relaxed">
-              Passwords are never logged or stored in database tables. The interactive login captures an encrypted browser cookie state locally.
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
-            <div className="text-slate-200 font-bold flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Local File Vault Isolation</span>
-            </div>
-            <p className="text-slate-400 text-[11px] leading-relaxed">
-              Audio recordings and resume files are stored strictly inside your local <code>server/storage</code> directory and not exposed to public web buckets.
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
-            <div className="text-slate-200 font-bold flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Sanitized Logging Shield</span>
-            </div>
-            <p className="text-slate-400 text-[11px] leading-relaxed">
-              Express and Firestore log sanitizers automatically redact sensitive headers, authorization tokens, and personal identifiers.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Resume & Document Vault */}
-      <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
-        <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
-          <FolderOpen className="w-5 h-5 text-indigo-400" />
-          <div>
-            <h3 className="font-bold text-white text-base">Resume Storage & Document Vault</h3>
-            <p className="text-xs text-slate-400">
-              Where your resume is stored and how LinkedIn Easy Apply uses it.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-              <span className="w-5 h-5 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center text-[10px]">1</span>
-              <span>Server Local Resume Directory</span>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Place your <strong className="text-slate-200 font-mono">resume.pdf</strong> (or .docx) directly into:
-            </p>
-            <div className="p-2.5 rounded-lg bg-black/60 border border-slate-800 font-mono text-[11px] text-cyan-400 select-all break-all">
-              server/storage/resumes/
-            </div>
-            <p className="text-[11px] text-slate-500">
-              The Playwright robot automatically attaches this file whenever a multi-step Easy Apply modal displays an upload prompt.
-            </p>
-          </div>
-
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-              <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-[10px]">2</span>
-              <span>LinkedIn Cloud Default (Recommended)</span>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              LinkedIn preserves the last resume you uploaded directly to your LinkedIn account.
-            </p>
-            <p className="text-xs text-slate-400">
-              When applying via Easy Apply, LinkedIn automatically selects your default resume by default, which means zero upload delays and 100% native submission!
-            </p>
-          </div>
-        </div>
-      </div>
 
       {/* LinkedIn Stealth Session Manager */}
       <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4 shadow-xl">

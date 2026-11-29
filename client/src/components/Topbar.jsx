@@ -44,7 +44,7 @@ export default function Topbar({
     'resume-studio': { title: 'Gemini Resume & Cover Letter Studio', desc: 'ATS resume parsing, skills extraction, and personalized tailored cover letter generation' },
     networking: { title: 'Recruiter CRM & Outreach', desc: 'Automated 1-on-1 personalized networking with 200-char AI notes' },
     content: { title: 'Viral Content Studio', desc: 'Algorithmic LinkedIn posts + Gemini AI generated visual banners' },
-    settings: { title: 'Settings, Security & Configuration', desc: 'Dynamic Firebase project setup, strict data privacy controls, and Easy Apply Answer Bank' },
+    settings: { title: 'Answer Bank & Settings', desc: 'Easy Apply Answer Bank, LinkedIn session management, account warm-up & webhook alerts' },
   };
 
   const current = titles[activeTab] || titles.dashboard;
