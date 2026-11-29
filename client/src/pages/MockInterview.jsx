@@ -37,7 +37,8 @@ import {
   Info,
   Maximize2,
   Minimize2,
-  ArrowLeft
+  ArrowLeft,
+  FileCheck
 } from 'lucide-react';
 import {
   generatePersonalizedQuestionsApi,
@@ -145,22 +146,21 @@ export default function MockInterview({ onExit }) {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Stage 1: Interview Setup & Resume + JD Context
+  // Stage 1: Interview Setup & Resume + Optional JD Context
   const [targetRole, setTargetRole] = useState(ROLES[0]);
   const [interviewType, setInterviewType] = useState('Technical');
-  const [company, setCompany] = useState('Stripe');
+  const [company, setCompany] = useState('');
   const [companyType, setCompanyType] = useState(COMPANY_TYPES[1]);
   const [seniority, setSeniority] = useState(SENIORITY_LEVELS[2]);
   const [language, setLanguage] = useState('English');
   const [questionCount, setQuestionCount] = useState(5);
   const [mode, setMode] = useState('audio'); // 'audio' | 'text'
 
-  const [resumeContext, setResumeContext] = useState(
-    'Senior Full Stack Engineer with 5+ years experience in React, TypeScript, Node.js, PostgreSQL, Redis, Docker, and Firebase. Architected an autonomous job automation platform with decoupled task queues and AES-256 encrypted browser automation.'
-  );
-  const [jobDescription, setJobDescription] = useState(
-    'Seeking a Senior Full Stack Engineer to design resilient distributed APIs, real-time web interfaces, high-throughput queues, and scalable SQL schemas. Requires ownership mentality, strong testing discipline, and clear communication.'
-  );
+  const [uploadedResume, setUploadedResume] = useState(null); // { fileName, fileSize, parsedData }
+  const [isUploadingResume, setIsUploadingResume] = useState(false);
+  const [showRawResumeText, setShowRawResumeText] = useState(false);
+  const [resumeContext, setResumeContext] = useState('');
+  const [jobDescription, setJobDescription] = useState('');
 
   // Audio Privacy & Consent Controls (Safeguard #2)
   const [audioConsent, setAudioConsent] = useState(false);
@@ -242,10 +242,10 @@ export default function MockInterview({ onExit }) {
     }
   };
 
-  // Handle Resume File Upload into Setup Context
-  const handleResumeFileUpload = async (e) => {
-    const file = e.target.files?.[0];
+  // Handle Resume File Upload (PDF, DOCX, TXT, MD)
+  const processUploadedResumeFile = async (file) => {
     if (!file) return;
+    setIsUploadingResume(true);
     try {
       const formData = new FormData();
       formData.append('resume', file);
@@ -254,24 +254,61 @@ export default function MockInterview({ onExit }) {
         body: formData,
       });
       const json = await res.json();
-      if (json.data) {
-        const d = json.data;
-        const formatted = `${d.fullName || ''} — ${d.headline || ''}\nSkills: ${(d.skills || []).join(', ')}\nExperience: ${d.yearsOfExperience || ''} years\n${(d.experience || []).map(ex => `${ex.title} at ${ex.company}: ${(ex.highlights || []).join('; ')}`).join('\n')}`;
-        setResumeContext(formatted);
+      if (res.ok && json.success) {
+        const d = json.data || {};
+        const fullExtractedText = json.rawText || `${d.fullName || ''} — ${d.headline || ''}\nSkills: ${(d.skills || []).join(', ')}\nExperience: ${d.yearsOfExperience || ''} years`;
+        setResumeContext(fullExtractedText);
+        setUploadedResume({
+          fileName: file.name,
+          fileSize: file.size,
+          parsedData: d,
+        });
         return;
       }
-    } catch (_) {}
+      alert(json.error || 'Could not extract text from uploaded resume file.');
+    } catch (err) {
+      // Plain text fallback for .txt/.md if offline
+      if (/\.(txt|md)$/i.test(file.name)) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const text = String(ev.target?.result || '').slice(0, 10000);
+          setResumeContext(text);
+          setUploadedResume({ fileName: file.name, fileSize: file.size, parsedData: null });
+        };
+        reader.readAsText(file);
+      } else {
+        alert('Could not reach backend server to extract PDF/DOCX text.');
+      }
+    } finally {
+      setIsUploadingResume(false);
+    }
+  };
 
-    // Fallback plain text read
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      if (ev.target?.result) setResumeContext(String(ev.target.result).slice(0, 8000));
-    };
-    reader.readAsText(file);
+  const handleResumeFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (file) await processUploadedResumeFile(file);
+  };
+
+  const handleResumeDrop = async (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (file) await processUploadedResumeFile(file);
+  };
+
+  const handleClearResume = () => {
+    setUploadedResume(null);
+    setResumeContext('');
+    setShowRawResumeText(false);
+    if (fileUploadRef.current) fileUploadRef.current.value = '';
   };
 
   // Start Personalized AI Interview Session
   const handleStartInterview = async () => {
+    if (!resumeContext.trim()) {
+      alert('Please upload your resume first so the AI generates questions based on your actual skills and projects.');
+      return;
+    }
+
     if (mode === 'audio' && !audioConsent) {
       alert('Please accept the microphone & recording privacy consent before starting a Voice Interview, or switch to Text Mode.');
       return;
@@ -663,7 +700,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               stage === 'setup' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
-            1. Setup & Resume+JD
+            1. Setup & Resume
           </button>
           <button
             onClick={() => questions.length > 0 && setStage('interview')}
@@ -940,49 +977,121 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
             </div>
           </div>
 
-          {/* Right Column: Resume + Job Description Personalization (5 cols) */}
+          {/* Right Column: Uploaded Resume (Required) + Optional JD (5 cols) */}
           <div className="lg:col-span-5 space-y-5">
             <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
               <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                 <h3 className="font-bold text-white text-sm flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-amber-400" />
-                  <span>Resume + JD Personalization</span>
+                  <span>Upload Resume & Optional JD</span>
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => fileUploadRef.current?.click()}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-purple-300 border border-slate-700 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" /> Upload Resume
-                </button>
-                <input
-                  ref={fileUploadRef}
-                  type="file"
-                  accept=".pdf,.docx,.txt,.md"
-                  onChange={handleResumeFileUpload}
-                  className="hidden"
-                />
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                  Resume Required
+                </span>
               </div>
 
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Your Resume / Projects Context</label>
-                  <textarea
-                    rows={6}
-                    value={resumeContext}
-                    onChange={(e) => setResumeContext(e.target.value)}
-                    placeholder="Paste your resume summary, projects, tech stack, or click Upload Resume above..."
-                    className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-purple-500 leading-relaxed font-sans"
-                  />
-                </div>
+              <input
+                ref={fileUploadRef}
+                type="file"
+                accept=".pdf,.docx,.doc,.txt,.md"
+                onChange={handleResumeFileUpload}
+                className="hidden"
+              />
 
+              <div className="space-y-4 text-xs">
+                {/* Resume Upload Dropzone OR Uploaded Summary Card */}
+                {!uploadedResume ? (
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={handleResumeDrop}
+                    onClick={() => !isUploadingResume && fileUploadRef.current?.click()}
+                    className="border-2 border-dashed border-purple-500/40 hover:border-purple-400 bg-slate-950/70 hover:bg-slate-900/60 rounded-2xl p-6 text-center cursor-pointer transition-all space-y-2 group"
+                  >
+                    <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-400 flex items-center justify-center mx-auto group-hover:scale-105 transition-transform">
+                      {isUploadingResume ? <Loader2 className="w-6 h-6 animate-spin" /> : <Upload className="w-6 h-6" />}
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">
+                        {isUploadingResume ? 'Extracting Skills & Projects from Resume...' : 'Upload Your Resume (PDF, DOCX, TXT)'}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Questions will be generated directly from your uploaded resume projects & stack.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-emerald-950/20 border border-emerald-500/30 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="font-bold text-white truncate">{uploadedResume.fileName}</p>
+                          <p className="text-[10px] text-emerald-300">
+                            {(uploadedResume.fileSize / 1024).toFixed(1)} KB • Ready for Personalized Interview
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => fileUploadRef.current?.click()}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearResume}
+                          className="p-1 rounded text-slate-400 hover:text-rose-400 cursor-pointer"
+                          title="Remove resume"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {uploadedResume.parsedData?.skills?.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {uploadedResume.parsedData.skills.slice(0, 8).map((sk, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-purple-300">
+                            {sk}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowRawResumeText(!showRawResumeText)}
+                      className="text-[11px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                    >
+                      {showRawResumeText ? 'Hide Extracted Text' : 'View Extracted Resume Text'}
+                    </button>
+
+                    {showRawResumeText && (
+                      <textarea
+                        rows={5}
+                        value={resumeContext}
+                        onChange={(e) => setResumeContext(e.target.value)}
+                        className="w-full p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 font-mono leading-relaxed"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Optional Job Description */}
                 <div>
-                  <label className="block text-slate-300 font-semibold mb-1">Target Job Description (JD)</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-300 font-semibold">Target Job Description</label>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                      Optional
+                    </span>
+                  </div>
                   <textarea
-                    rows={5}
+                    rows={4}
                     value={jobDescription}
                     onChange={(e) => setJobDescription(e.target.value)}
-                    placeholder="Paste the job description to extract gaps, stack focus, and company-specific scenarios..."
+                    placeholder="Optional: Paste a job description if you want role-gap checks. Leave blank to generate questions strictly from your uploaded resume."
                     className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-purple-500 leading-relaxed font-sans"
                   />
                 </div>
@@ -990,13 +1099,13 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                 <button
                   type="button"
                   onClick={handleStartInterview}
-                  disabled={isStarting}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-bold text-xs tracking-wide shadow-lg shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  disabled={isStarting || isUploadingResume || !resumeContext.trim()}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-bold text-xs tracking-wide shadow-lg shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isStarting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Analyzing Resume + JD & Preparing Interviewer...</span>
+                      <span>Generating Questions from Your Resume...</span>
                     </>
                   ) : (
                     <>
@@ -1005,6 +1114,12 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                     </>
                   )}
                 </button>
+
+                {!resumeContext.trim() && (
+                  <p className="text-[11px] text-amber-400/90 text-center">
+                    Upload your resume above to generate interview questions based on your profile.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -1249,12 +1364,23 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                   <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Brain className="w-4 h-4 text-purple-400" /> Resume + JD Alignment
+                    <Brain className="w-4 h-4 text-purple-400" /> {jobDescription.trim() ? 'Resume + Optional JD Alignment' : 'Uploaded Resume Focus'}
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">{company || companyType}</span>
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">{analysis.tailoringStrategy}</p>
+
+                {analysis.projectHooks?.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-purple-300">Extracted Resume Projects / Experience:</span>
+                    <ul className="space-y-1 text-[11px] text-slate-400">
+                      {analysis.projectHooks.slice(0, 3).map((hook, i) => (
+                        <li key={i} className="truncate">&bull; {hook}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {analysis.matchedSkills?.length > 0 && (
                   <div className="space-y-1">

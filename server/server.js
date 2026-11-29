@@ -155,32 +155,53 @@ app.post('/api/notifications/test', async (req, res) => {
   }
 });
 
-// 2. Resume Parsing with Gemini
+// 2. Resume Parsing with Gemini (Supports PDF, DOCX, TXT, MD or Raw Text)
 app.post('/api/resume/parse', upload.single('resume'), async (req, res) => {
+  const uploadedPath = req.file ? req.file.path : null;
   try {
     let resumeContent = req.body.resumeText || '';
 
-    // If file was uploaded
+    // If file was uploaded, extract readable text accurately by file format
     if (req.file) {
       const filePath = req.file.path;
-      try {
-        // Read file contents (text/plain or utf8 representation)
-        resumeContent = fs.readFileSync(filePath, 'utf8');
-      } catch (e) {
-        console.warn('Could not read file as pure utf8, falling back to basic buffer extract');
+      const ext = path.extname(req.file.originalname || '').toLowerCase();
+      const buffer = fs.readFileSync(filePath);
+
+      if (ext === '.pdf' || req.file.mimetype === 'application/pdf') {
+        const { PDFParse } = require('pdf-parse');
+        const parser = new PDFParse({ data: buffer });
+        const pdfRes = await parser.getText();
+        await parser.destroy().catch(() => {});
+        resumeContent = pdfRes.text || '';
+      } else if (ext === '.docx' || (req.file.mimetype && req.file.mimetype.includes('wordprocessingml'))) {
+        const mammoth = require('mammoth');
+        const docRes = await mammoth.extractRawText({ buffer });
+        resumeContent = docRes.value || '';
+      } else {
+        resumeContent = buffer.toString('utf8');
       }
     }
 
-    if (!resumeContent.trim()) {
-      return res.status(400).json({ error: 'Please provide resumeText or upload a resume document.' });
+    if (!resumeContent || !resumeContent.trim()) {
+      return res.status(400).json({ error: 'Could not extract readable text from resume. Please upload a valid PDF, DOCX, or TXT file.' });
     }
 
-    console.log('🤖 [Gemini] Parsing resume...');
+    console.log(`🤖 [Gemini] Parsing resume (${resumeContent.length} chars extracted)...`);
     const parsedData = await parseResume(resumeContent);
-    res.json({ success: true, data: parsedData });
+    res.json({
+      success: true,
+      data: parsedData,
+      rawText: resumeContent.trim(),
+      fileName: req.file ? req.file.originalname : null,
+    });
   } catch (err) {
     console.error('Error in /api/resume/parse:', err.message);
     res.status(500).json({ success: false, error: err.message });
+  } finally {
+    // Cleanup temporary uploaded resume file
+    if (uploadedPath && fs.existsSync(uploadedPath)) {
+      try { fs.unlinkSync(uploadedPath); } catch (_) {}
+    }
   }
 });
 
