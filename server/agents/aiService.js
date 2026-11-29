@@ -34,7 +34,7 @@ async function callGroq(systemPrompt, userPrompt, maxTokens = 500) {
  * Explainable Multi-Factor Matching Algorithm:
  * S = 0.40 * S_skills + 0.30 * S_experience + 0.15 * S_workplace + 0.15 * S_title
  */
-async function scoreJob(title, company, description = '', goal = 'Full Stack Engineer', candidateProfile = {}) {
+async function scoreJob(title, company, description = '', goal = 'Full Stack Engineer', candidateProfile = {}, feedbackSignals = {}) {
   const combinedText = `${title} ${company} ${description}`.toLowerCase();
   
   // 1. Skills Sub-Score (40% weight)
@@ -74,17 +74,34 @@ async function scoreJob(title, company, description = '', goal = 'Full Stack Eng
   }
   titleScore = Math.min(100, 70 + (goalMatches * 15));
 
+  // 5. Learned Preference Adjustment from User Thumbs-Up / Thumbs-Down Feedback
+  let feedbackDelta = 0;
+  const compLower = (company || '').toLowerCase().trim();
+  const titleLower = (title || '').toLowerCase();
+  if (feedbackSignals.dislikedCompanies?.has(compLower)) {
+    feedbackDelta -= 14;
+  }
+  if (feedbackSignals.likedKeywords?.length) {
+    const hits = feedbackSignals.likedKeywords.filter(kw => titleLower.includes(kw)).length;
+    feedbackDelta += Math.min(8, hits * 4);
+  }
+  if (feedbackSignals.dislikedKeywords?.length) {
+    const misses = feedbackSignals.dislikedKeywords.filter(kw => titleLower.includes(kw)).length;
+    feedbackDelta -= Math.min(10, misses * 5);
+  }
+
   // Multi-factor weighted score
   const finalScore = Math.round(
     0.40 * skillsScore +
     0.30 * expScore +
     0.15 * workplaceScore +
-    0.15 * titleScore
+    0.15 * titleScore +
+    feedbackDelta
   );
 
   return {
-    score: Math.max(50, Math.min(99, finalScore)),
-    reason: `Multi-factor match: ${skillsScore}% skills, ${expScore}% seniority alignment.`,
+    score: Math.max(45, Math.min(99, finalScore)),
+    reason: `Multi-factor match: ${skillsScore}% skills, ${expScore}% seniority alignment${feedbackDelta !== 0 ? ` (${feedbackDelta > 0 ? '+' : ''}${feedbackDelta} feedback tuning)` : ''}.`,
     breakdown: {
       skills: skillsScore,
       experience: expScore,
@@ -94,9 +111,10 @@ async function scoreJob(title, company, description = '', goal = 'Full Stack Eng
   };
 }
 
-async function generateConnectionNote(name, headline, goal = '', tone = 'direct') {
+async function generateConnectionNote(name, headline, goal = '', tone = 'direct', candidateSummary = '') {
   const firstName = (name || '').split(' ')[0] || 'there';
   const cleanHeadline = (headline || '').split('\n')[0].replace(/•.*$/, '').trim();
+  const candidateContext = (candidateSummary || '').trim() || 'Senior Full Stack Engineer (React, Node.js, Python, Cloud)';
 
   // Try Google Gemini LLM first if configured
   try {
@@ -106,7 +124,7 @@ async function generateConnectionNote(name, headline, goal = '', tone = 'direct'
       const genAI = new GoogleGenerativeAI(apiKey);
       const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
 
-      let toneInstruction = 'Direct & professional: mention their recruiting work and my background in full-stack/cloud engineering.';
+      let toneInstruction = 'Direct & professional: mention their recruiting work and my background.';
       if (tone === 'warm') {
         toneInstruction = 'Warm & collegial: compliment their hiring insights and journey, wanting to connect.';
       } else if (tone === 'referral') {
@@ -115,7 +133,7 @@ async function generateConnectionNote(name, headline, goal = '', tone = 'direct'
 
       const prompt = `Write a personalized LinkedIn connection invitation note for:
 Recipient: ${firstName} (${cleanHeadline})
-My role: Senior Full Stack Engineer (React, Node.js, Python, Cloud)
+My profile highlights: ${candidateContext.slice(0, 220)}
 Goal: ${goal || 'Connect with tech recruiter'}
 Tone: ${toneInstruction}
 
@@ -134,7 +152,7 @@ CRITICAL RULES:
   // Try Groq as secondary LLM
   try {
     const system = 'Write a genuine, non-salesy LinkedIn connection request note strictly under 180 characters. Output ONLY the note text.';
-    const user = `Connecting with: ${name} (${headline})\nGoal: ${goal || 'Exchange insights'}\nTone: ${tone}`;
+    const user = `Connecting with: ${name} (${headline})\nMy background: ${candidateContext.slice(0, 180)}\nGoal: ${goal || 'Exchange insights'}\nTone: ${tone}`;
     const groqNote = await callGroq(system, user, 60);
     const cleaned = groqNote.trim().replace(/^["']|["']$/g, '');
     if (cleaned && cleaned.length > 20 && cleaned.length <= 195) {

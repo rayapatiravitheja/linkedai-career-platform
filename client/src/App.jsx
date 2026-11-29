@@ -12,6 +12,7 @@ import ContentStudio from './pages/ContentStudio';
 import Settings from './pages/Settings';
 import MockInterview from './pages/MockInterview';
 import ResumeStudio from './pages/ResumeStudio';
+import { apiFetch } from './utils/api';
 
 // Firestore Subscriptions & Task Queue
 import { 
@@ -35,6 +36,10 @@ export default function App() {
   const [leads, setLeads] = useState([]);
   const [posts, setPosts] = useState([]);
   const [settings, setSettings] = useState({});
+
+  // Cross-module quick-handoff prefill states
+  const [interviewPrefill, setInterviewPrefill] = useState(null);
+  const [coverLetterPrefill, setCoverLetterPrefill] = useState(null);
 
   useEffect(() => {
     // 1. Subscribe to Tasks (real-time worker telemetry)
@@ -68,7 +73,7 @@ export default function App() {
   const handleTriggerAuth = async () => {
     try {
       setIsTerminalOpen(true);
-      fetch('http://localhost:5000/api/auth/interactive-login', { method: 'POST' }).catch(() => {});
+      apiFetch('/api/auth/interactive-login', { method: 'POST' }).catch(() => {});
       await enqueueTask('MANUAL_LOGIN', {});
     } catch (e) {
       console.warn('Trigger auth notice:', e.message);
@@ -103,12 +108,27 @@ export default function App() {
     setActiveTab(newTab);
   };
 
+  const handleOpenMockInterviewWithPrefill = (prefill = null) => {
+    if (prefill) setInterviewPrefill(prefill);
+    handleTabChange('mock-interview');
+  };
+
+  const handleOpenCoverLetterWithPrefill = (prefill = null) => {
+    if (prefill) setCoverLetterPrefill(prefill);
+    handleTabChange('resume-studio');
+  };
+
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
       {/* Strict Full-Screen Mock Interview Mode */}
       {activeTab === 'mock-interview' ? (
         <div className="fixed inset-0 z-50 bg-slate-950 text-slate-100 overflow-y-auto">
-          <MockInterview onExit={() => handleTabChange('dashboard')} />
+          <MockInterview
+            onExit={() => handleTabChange('dashboard')}
+            prefill={interviewPrefill}
+            scoutedJobs={jobs}
+            applications={applications}
+          />
         </div>
       ) : (
         <>
@@ -145,6 +165,7 @@ export default function App() {
                   onNavigate={handleTabChange}
                   onOpenTerminal={() => setIsTerminalOpen(true)}
                   onTriggerScout={handleTriggerScout}
+                  onTriggerAuth={handleTriggerAuth}
                 />
               )}
 
@@ -159,11 +180,16 @@ export default function App() {
               {activeTab === 'applications' && (
                 <Applications
                   applications={applications}
+                  onOpenMockInterview={handleOpenMockInterviewWithPrefill}
+                  onOpenCoverLetter={handleOpenCoverLetterWithPrefill}
                 />
               )}
 
               {activeTab === 'resume-studio' && (
-                <ResumeStudio />
+                <ResumeStudio
+                  prefill={coverLetterPrefill}
+                  applications={applications}
+                />
               )}
 
               {activeTab === 'networking' && (

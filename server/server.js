@@ -27,12 +27,14 @@ const {
   tailorCoverLetter, 
   generateInterviewQuestions, 
   evaluateInterviewAnswer,
+  transcribeAudioWithGemini,
   generatePersonalizedInterview,
   generateLiveFollowUp,
   generateComprehensiveInterviewReport,
 } = require('./agents/geminiService');
 const { generateConnectionNote, generatePost } = require('./agents/aiService');
 const { authenticateFirebaseUser } = require('./middleware/auth');
+const { createRateLimiter } = require('./middleware/rateLimit');
 const { 
   validateHttpBody, 
   TaskDispatchSchema,
@@ -54,6 +56,7 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+app.use('/api', createRateLimiter({ windowMs: 60000, maxRequests: 180 }));
 app.use('/screenshots', express.static(path.join(__dirname, 'storage', 'screenshots')));
 app.use('/media', express.static(config.MEDIA_DIR));
 
@@ -206,7 +209,7 @@ app.post('/api/resume/parse', upload.single('resume'), async (req, res) => {
 });
 
 // 3. Tailor Cover Letter with Gemini
-app.post('/api/cover-letter/generate', async (req, res) => {
+app.post('/api/cover-letter/generate', authenticateFirebaseUser, async (req, res) => {
   try {
     const { candidateName, candidateBackground, jobTitle, company, jobDescription, tone, formatStyle } = req.body;
     if (!jobTitle || !company) {
@@ -253,13 +256,20 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
   const uploadedAudioPath = req.file ? req.file.path : null;
   try {
     const { question, answerText, targetRole, evalCriteria } = req.body;
-    let finalAnswer = answerText || '';
+    let finalAnswer = (answerText || '').trim();
+    let transcript = '';
 
-    // If audio was submitted
+    // If audio was submitted and no browser STT transcript was provided, transcribe via Gemini
     if (req.file) {
       console.log(`🎙️ [Audio] Received voice interview recording: ${req.file.filename} (${req.file.size} bytes)`);
       if (!finalAnswer) {
-        finalAnswer = `[Voice Response Recorded]`;
+        const transcribed = await transcribeAudioWithGemini(uploadedAudioPath, req.file.mimetype);
+        if (transcribed.transcript) {
+          transcript = transcribed.transcript;
+          finalAnswer = transcribed.transcript;
+        } else {
+          finalAnswer = `[Voice Response Recorded]`;
+        }
       }
     }
 
@@ -278,6 +288,7 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
     res.json({ 
       success: true, 
       evaluation,
+      transcript: transcript || finalAnswer,
       audioPurgedFromServer: Boolean(uploadedAudioPath),
     });
   } catch (err) {
@@ -285,6 +296,29 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
     res.status(500).json({ success: false, error: err.message });
   } finally {
     // Privacy safeguard: always purge temporary uploaded audio from server disk
+    if (uploadedAudioPath && fs.existsSync(uploadedAudioPath)) {
+      try { fs.unlinkSync(uploadedAudioPath); } catch (_) {}
+    }
+  }
+});
+
+// 5-transcribe. Mock Interview: Temporary Audio-to-Text Transcription (Strictly Purged)
+app.post('/api/interview/transcribe', upload.single('audio'), async (req, res) => {
+  const uploadedAudioPath = req.file ? req.file.path : null;
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'Audio recording file is required.' });
+    }
+    const result = await transcribeAudioWithGemini(uploadedAudioPath, req.file.mimetype);
+    res.json({
+      success: true,
+      transcript: result.transcript || '',
+      engine: result.engine,
+      audioPurgedFromServer: true,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  } finally {
     if (uploadedAudioPath && fs.existsSync(uploadedAudioPath)) {
       try { fs.unlinkSync(uploadedAudioPath); } catch (_) {}
     }
@@ -401,7 +435,7 @@ app.delete('/api/interview/sessions/:id', authenticateFirebaseUser, async (req, 
 });
 
 // 6. Interactive LinkedIn Login Helper
-app.post('/api/auth/interactive-login', async (req, res) => {
+app.post('/api/auth/interactive-login', authenticateFirebaseUser, async (req, res) => {
   try {
     console.log('🔑 [Auth] Launching interactive stealth browser for user sign-in...');
     // Launch asynchronously so HTTP response returns immediately without timing out
@@ -461,8 +495,32 @@ app.post('/api/tasks', authenticateFirebaseUser, validateHttpBody(TaskDispatchSc
   }
 });
 
+// 7b. Cancel Pending / Running Task
+app.post('/api/tasks/:id/cancel', authenticateFirebaseUser, async (req, res) => {
+  if (!db) return res.status(503).json({ success: false, error: 'Firestore unavailable' });
+  try {
+    const docRef = db.collection('tasks').doc(req.params.id);
+    const snap = await docRef.get();
+    if (!snap.exists) {
+      return res.status(404).json({ success: false, error: 'Task not found' });
+    }
+    const existingLogs = Array.isArray(snap.data()?.logs) ? snap.data().logs : [];
+    await docRef.set({
+      status: 'CANCELLED',
+      logs: [
+        ...existingLogs,
+        { message: '🛑 Task cancelled by user.', timestamp: new Date().toISOString() },
+      ],
+      updated_at: new Date(),
+    }, { merge: true });
+    res.json({ success: true, taskId: req.params.id });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 8. Sync Answer Bank via Admin SDK
-app.post('/api/settings/answer-bank', async (req, res) => {
+app.post('/api/settings/answer-bank', authenticateFirebaseUser, async (req, res) => {
   try {
     const settings = req.body;
     if (db) {
@@ -524,7 +582,7 @@ app.get('/api/leads', async (req, res) => {
   }
 });
 
-app.post('/api/leads', async (req, res) => {
+app.post('/api/leads', authenticateFirebaseUser, async (req, res) => {
   if (!db) return res.status(503).json({ error: 'Firestore unavailable' });
   try {
     const lead = req.body;
@@ -541,7 +599,7 @@ app.post('/api/leads', async (req, res) => {
   }
 });
 
-app.delete('/api/leads/:id', async (req, res) => {
+app.delete('/api/leads/:id', authenticateFirebaseUser, async (req, res) => {
   if (!db) return res.status(503).json({ error: 'Firestore unavailable' });
   try {
     await db.collection('leads').doc(req.params.id).delete();
@@ -552,9 +610,17 @@ app.delete('/api/leads/:id', async (req, res) => {
 });
 
 app.post('/api/networking/generate-note', async (req, res) => {
-  const { name, headline, goal, tone } = req.body || {};
+  const { name, headline, goal, tone, candidateSummary } = req.body || {};
   try {
-    const note = await generateConnectionNote(name, headline, goal, tone || 'direct');
+    let summary = (candidateSummary || '').trim();
+    if (!summary && db) {
+      const bankSnap = await db.collection('settings').doc('answer_bank').get().catch(() => null);
+      if (bankSnap?.exists) {
+        const b = bankSnap.data() || {};
+        summary = `${b.headline || ''} (${b.skills || ''})`.trim();
+      }
+    }
+    const note = await generateConnectionNote(name, headline, goal, tone || 'direct', summary);
     res.json({ success: true, note });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

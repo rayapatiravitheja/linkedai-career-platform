@@ -28,8 +28,11 @@ import {
   deleteLeadFromFirestore, 
   saveLeadToFirestore, 
   updateLeadNoteInFirestore,
-  generateConnectionNoteApi 
+  updateLeadStatusInFirestore,
+  generateConnectionNoteApi,
+  getSharedResumeProfile
 } from '../firebase/taskQueue';
+import { apiFetch } from '../utils/api';
 
 export default function Networking({ leads = [], onOpenTerminal }) {
   // Scout Search Criteria
@@ -40,7 +43,15 @@ export default function Networking({ leads = [], onOpenTerminal }) {
 
   // CRM Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, DISCOVERED, INVITED
+  const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, DISCOVERED, INVITED, ACCEPTED
+  const [remainingQuota, setRemainingQuota] = useState(null);
+
+  React.useEffect(() => {
+    apiFetch('/api/quotas/warmup')
+      .then(r => r.json())
+      .then(d => d.warmup && setRemainingQuota(d.warmup.remainingConnections))
+      .catch(() => {});
+  }, []);
 
   // Multi-Selection State for Batch Dispatch
   const [selectedLeadIds, setSelectedLeadIds] = useState(new Set());
@@ -67,16 +78,19 @@ export default function Networking({ leads = [], onOpenTerminal }) {
   const stats = useMemo(() => {
     const total = leads.length;
     const invited = leads.filter(l => l.status === 'INVITED' || l.status === 'Connected').length;
-    const discovered = total - invited;
-    return { total, invited, discovered };
+    const accepted = leads.filter(l => l.status === 'ACCEPTED' || l.status === 'FOLLOWED_UP').length;
+    const discovered = total - invited - accepted;
+    return { total, invited, accepted, discovered };
   }, [leads]);
 
   // Filtered Leads
   const filteredLeads = useMemo(() => {
     return leads.filter((lead) => {
+      const isAccepted = lead.status === 'ACCEPTED' || lead.status === 'FOLLOWED_UP';
       const isInvited = lead.status === 'INVITED' || lead.status === 'Connected';
-      if (statusFilter === 'DISCOVERED' && isInvited) return false;
+      if (statusFilter === 'DISCOVERED' && (isInvited || isAccepted)) return false;
       if (statusFilter === 'INVITED' && !isInvited) return false;
+      if (statusFilter === 'ACCEPTED' && !isAccepted) return false;
 
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
@@ -156,12 +170,17 @@ export default function Networking({ leads = [], onOpenTerminal }) {
   const handleRegenerateNote = async (lead) => {
     setRegeneratingNoteId(lead.id);
     const tone = leadTones[lead.id] || 'direct';
+    const sharedResume = getSharedResumeProfile();
+    const candidateSummary = sharedResume?.parsedData
+      ? `${sharedResume.parsedData.headline || ''} (${(sharedResume.parsedData.skills || []).slice(0, 6).join(', ')})`
+      : '';
     try {
       const generated = await generateConnectionNoteApi(
         lead.name,
         lead.headline,
         `Connect for ${role || 'engineering opportunities'}`,
-        tone
+        tone,
+        candidateSummary
       );
       if (generated) {
         setEditedNotes(prev => ({ ...prev, [lead.id]: generated }));
@@ -432,6 +451,16 @@ export default function Networking({ leads = [], onOpenTerminal }) {
             >
               Sent ({stats.invited})
             </button>
+            <button
+              onClick={() => setStatusFilter('ACCEPTED')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                statusFilter === 'ACCEPTED'
+                  ? 'bg-cyan-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Accepted ({stats.accepted})
+            </button>
           </div>
 
           {/* Search Box */}
@@ -471,26 +500,37 @@ export default function Networking({ leads = [], onOpenTerminal }) {
             </button>
 
             {selectedLeadIds.size > 0 && (
-              <span className="font-mono text-purple-400 bg-purple-500/10 px-2 py-0.5 rounded-md border border-purple-500/30">
-                {selectedLeadIds.size} Selected
+              <span className={`font-mono px-2 py-0.5 rounded-md border ${
+                remainingQuota !== null && selectedLeadIds.size > remainingQuota
+                  ? 'text-amber-300 bg-amber-500/15 border-amber-500/40'
+                  : 'text-purple-400 bg-purple-500/10 border-purple-500/30'
+              }`}>
+                {selectedLeadIds.size} Selected {remainingQuota !== null ? `(Quota left today: ${remainingQuota})` : ''}
               </span>
             )}
           </div>
 
-          {selectedLeadIds.size > 0 && (
-            <button
-              onClick={handleBatchConnect}
-              disabled={isBatchSending}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold transition-all shadow-md shadow-purple-600/30 cursor-pointer disabled:opacity-50"
-            >
-              {isBatchSending ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              <span>Batch Send to {selectedLeadIds.size} Selected</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {remainingQuota !== null && selectedLeadIds.size === 0 && (
+              <span className="text-[11px] font-mono text-slate-400">
+                Daily Quota Remaining: <strong className="text-cyan-400">{remainingQuota}</strong>
+              </span>
+            )}
+            {selectedLeadIds.size > 0 && (
+              <button
+                onClick={handleBatchConnect}
+                disabled={isBatchSending}
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold transition-all shadow-md shadow-purple-600/30 cursor-pointer disabled:opacity-50"
+              >
+                {isBatchSending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>Batch Send to {selectedLeadIds.size} Selected</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -655,10 +695,35 @@ export default function Networking({ leads = [], onOpenTerminal }) {
                   <span>View LinkedIn</span>
                 </a>
 
-                {isConnected ? (
-                  <div className="flex items-center gap-1 text-xs text-emerald-400 font-semibold">
-                    <CheckCircle className="w-3.5 h-3.5" />
-                    <span>Invitation Dispatched</span>
+                {lead.status === 'ACCEPTED' || lead.status === 'FOLLOWED_UP' ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-cyan-400 font-semibold flex items-center gap-1">
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      {lead.status === 'FOLLOWED_UP' ? 'Followed Up' : 'Accepted'}
+                    </span>
+                    {lead.status === 'ACCEPTED' && (
+                      <button
+                        type="button"
+                        onClick={() => updateLeadStatusInFirestore(lead.id, 'FOLLOWED_UP')}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-[11px] font-semibold text-cyan-300 cursor-pointer"
+                      >
+                        Mark Followed Up
+                      </button>
+                    )}
+                  </div>
+                ) : isConnected ? (
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1 text-xs text-emerald-400 font-semibold">
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>Dispatched</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateLeadStatusInFirestore(lead.id, 'ACCEPTED')}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-300 cursor-pointer"
+                    >
+                      Mark Accepted
+                    </button>
                   </div>
                 ) : (
                   <button

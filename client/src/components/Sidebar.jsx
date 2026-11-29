@@ -17,6 +17,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { getSavedFirebaseProjectId } from '../firebase/config';
+import { apiFetch } from '../utils/api';
 
 export default function Sidebar({ activeTab, setActiveTab, stats = {} }) {
   const [sessionHealth, setSessionHealth] = useState(null);
@@ -24,7 +25,7 @@ export default function Sidebar({ activeTab, setActiveTab, stats = {} }) {
   useEffect(() => {
     const fetchSessionHealth = async () => {
       try {
-        const res = await fetch('http://localhost:5000/api/session/health');
+        const res = await apiFetch('/api/session/health');
         const data = await res.json();
         if (data.success) {
           setSessionHealth(data);

@@ -12,19 +12,9 @@ import {
   serverTimestamp 
 } from 'firebase/firestore';
 import { db, auth } from './config';
+import { API_BASE_URL, getAuthHeaders, apiFetch } from '../utils/api';
 
-const SERVER_BASE_URL = 'http://localhost:5000';
-
-async function getAuthHeaders() {
-  const headers = { 'Content-Type': 'application/json' };
-  try {
-    if (auth && auth.currentUser) {
-      const token = await auth.currentUser.getIdToken();
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    }
-  } catch (_) {}
-  return headers;
-}
+const SERVER_BASE_URL = API_BASE_URL;
 
 // -------------------------------------------------------------
 // Enqueue a Task for the Worker Agent
@@ -34,9 +24,8 @@ export async function enqueueTask(type, payload = {}, customTaskId = null) {
   const deterministicId = customTaskId || `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
-    const res = await fetch(`${SERVER_BASE_URL}/api/tasks`, {
+    const res = await apiFetch('/api/tasks', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ taskId: deterministicId, type, payload }),
     });
     if (res.ok) {
@@ -228,9 +217,8 @@ export function subscribeToSettings(callback) {
 // -------------------------------------------------------------
 export async function updateAnswerBank(settings) {
   try {
-    await fetch(`${SERVER_BASE_URL}/api/settings/answer-bank`, {
+    await apiFetch('/api/settings/answer-bank', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
     });
   } catch (_) {}
@@ -246,14 +234,26 @@ export async function updateAnswerBank(settings) {
   }
 }
 
-export async function updateApplicationStatus(appId, newStatus) {
+export async function updateApplicationStatus(appId, newStatus, extraFields = {}) {
   if (!db || !appId) return;
   try {
     const docRef = doc(db, 'applications', appId);
     await updateDoc(docRef, {
       status: newStatus,
+      ...extraFields,
       updated_at: serverTimestamp()
     });
+  } catch (_) {}
+}
+
+export async function updateApplicationFields(appId, fields = {}) {
+  if (!db || !appId) return;
+  try {
+    const docRef = doc(db, 'applications', appId);
+    await setDoc(docRef, {
+      ...fields,
+      updated_at: serverTimestamp()
+    }, { merge: true });
   } catch (_) {}
 }
 
@@ -283,9 +283,8 @@ export async function saveApplicationToFirestore(app) {
 
 export async function saveLeadToFirestore(lead) {
   try {
-    await fetch(`${SERVER_BASE_URL}/api/leads`, {
+    await apiFetch('/api/leads', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead),
     });
   } catch (_) {}
@@ -304,7 +303,7 @@ export async function saveLeadToFirestore(lead) {
 
 export async function deleteLeadFromFirestore(leadId) {
   try {
-    await fetch(`${SERVER_BASE_URL}/api/leads/${leadId}`, {
+    await apiFetch(`/api/leads/${leadId}`, {
       method: 'DELETE',
     });
   } catch (_) {}
@@ -329,12 +328,31 @@ export async function updateLeadNoteInFirestore(leadId, note) {
   }
 }
 
-export async function generateConnectionNoteApi(name, headline, goal = '', tone = 'direct') {
+export async function updateLeadStatusInFirestore(leadId, status, extra = {}) {
   try {
-    const res = await fetch(`${SERVER_BASE_URL}/api/networking/generate-note`, {
+    await apiFetch('/api/leads', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, headline, goal, tone }),
+      body: JSON.stringify({ id: leadId, status, ...extra }),
+    });
+  } catch (_) {}
+
+  if (db && leadId) {
+    try {
+      const docRef = doc(db, 'leads', leadId);
+      await setDoc(docRef, {
+        status,
+        ...extra,
+        updated_at: serverTimestamp()
+      }, { merge: true });
+    } catch (_) {}
+  }
+}
+
+export async function generateConnectionNoteApi(name, headline, goal = '', tone = 'direct', candidateSummary = '') {
+  try {
+    const res = await apiFetch('/api/networking/generate-note', {
+      method: 'POST',
+      body: JSON.stringify({ name, headline, goal, tone, candidateSummary }),
     });
     const data = await res.json();
     if (data.success && data.note) {
@@ -348,9 +366,8 @@ export async function generateConnectionNoteApi(name, headline, goal = '', tone 
 
 export async function generateGeminiImageApi(topic, postText = '', customPrompt = '') {
   try {
-    const res = await fetch(`${SERVER_BASE_URL}/api/content/generate-image`, {
+    const res = await apiFetch('/api/content/generate-image', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ topic, postText, customPrompt }),
     });
     const data = await res.json();
@@ -374,9 +391,8 @@ export async function generateGeminiImageApi(topic, postText = '', customPrompt 
 
 export async function generatePostCopyApi(topic, tone = 'Visionary Thought Leadership') {
   try {
-    const res = await fetch(`${SERVER_BASE_URL}/api/content/generate-post`, {
+    const res = await apiFetch('/api/content/generate-post', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ topic, tone }),
     });
     const data = await res.json();
@@ -486,4 +502,68 @@ export async function deleteInterviewSessionApi(sessionId) {
   const existing = JSON.parse(localStorage.getItem(storageKey) || '[]');
   localStorage.setItem(storageKey, JSON.stringify(existing.filter(s => s.id !== sessionId)));
   return true;
+}
+
+// -------------------------------------------------------------
+// Task Lifecycle Controls (Cancel / Retry) & Shared Resume Profile
+// -------------------------------------------------------------
+export async function cancelTaskApi(taskId) {
+  if (!taskId) return false;
+  try {
+    const res = await apiFetch(`/api/tasks/${taskId}/cancel`, { method: 'POST' });
+    if (res.ok) return true;
+  } catch (_) {}
+  if (db) {
+    try {
+      await updateDoc(doc(db, 'tasks', taskId), {
+        status: 'CANCELLED',
+        updated_at: serverTimestamp(),
+      });
+      return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
+export async function retryTaskApi(task) {
+  if (!task || !task.type) return null;
+  return enqueueTask(task.type, task.payload || {});
+}
+
+export function saveSharedResumeProfile(profile) {
+  try {
+    localStorage.setItem('linkedai_shared_resume_profile', JSON.stringify(profile));
+  } catch (_) {}
+  if (db && profile) {
+    setDoc(doc(db, 'settings', 'resume_profile'), {
+      ...profile,
+      updated_at: serverTimestamp(),
+    }, { merge: true }).catch(() => {});
+  }
+}
+
+export function getSharedResumeProfile() {
+  try {
+    const raw = localStorage.getItem('linkedai_shared_resume_profile');
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function evaluateInterviewAudioApi({ question, answerText = '', targetRole = '', evalCriteria = '', audioBlob = null }) {
+  const formData = new FormData();
+  formData.append('question', question);
+  formData.append('answerText', answerText);
+  formData.append('targetRole', targetRole);
+  formData.append('evalCriteria', evalCriteria);
+  if (audioBlob) {
+    formData.append('audio', audioBlob, 'interview_response.webm');
+  }
+  const res = await apiFetch('/api/interview/evaluate', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
 }

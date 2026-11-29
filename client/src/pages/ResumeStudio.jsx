@@ -25,9 +25,15 @@ import {
   Mail,
   Phone,
   FileCheck,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Printer
 } from 'lucide-react';
-import { updateAnswerBank } from '../firebase/taskQueue';
+import {
+  updateAnswerBank,
+  getSharedResumeProfile,
+  saveSharedResumeProfile,
+} from '../firebase/taskQueue';
+import { apiFetch } from '../utils/api';
 
 const TONES = [
   { value: 'Executive & Strategic', label: 'Executive & Strategic (Board-level vision, scaling, leadership)' },
@@ -63,7 +69,7 @@ const FORMAT_STYLES = [
   }
 ];
 
-export default function ResumeStudio() {
+export default function ResumeStudio({ prefill = null, applications = [] }) {
   const [tab, setTab] = useState('parser'); // 'parser' | 'coverletter'
 
   // Resume Parsing States
@@ -88,6 +94,35 @@ export default function ResumeStudio() {
   const [generatedLetter, setGeneratedLetter] = useState('');
   const [viewMode, setViewMode] = useState('letterhead'); // 'letterhead' | 'raw'
   const [copied, setCopied] = useState(false);
+
+  // Hydrate shared parsed resume profile on mount & apply prefill handoff
+  React.useEffect(() => {
+    const shared = getSharedResumeProfile();
+    if (shared?.parsedData && !parsedData) {
+      setParsedData(shared.parsedData);
+      if (shared.rawText && !resumeText) setResumeText(shared.rawText);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!prefill) return;
+    if (prefill.jobTitle) setJobTitle(prefill.jobTitle);
+    if (prefill.company) setCompany(prefill.company);
+    if (prefill.jobDescription) setJobDescription(prefill.jobDescription);
+    setTab('coverletter');
+  }, [prefill]);
+
+  // Compute ATS keyword alignment between parsed resume skills and jobDescription
+  const keywordGap = React.useMemo(() => {
+    const skills = Array.isArray(parsedData?.skills) ? parsedData.skills : [];
+    const jdLower = (jobDescription || '').toLowerCase();
+    if (!jdLower.trim()) return { matched: [], missing: [] };
+    const matched = skills.filter(sk => jdLower.includes(sk.toLowerCase()));
+    const commonTech = ['React', 'Node.js', 'TypeScript', 'Python', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'SQL', 'PostgreSQL', 'GraphQL', 'microservices', 'Firebase', 'Next.js', 'Redis'];
+    const skillLowerSet = new Set(skills.map(s => s.toLowerCase()));
+    const missing = commonTech.filter(kw => jdLower.includes(kw.toLowerCase()) && !skillLowerSet.has(kw.toLowerCase()));
+    return { matched, missing };
+  }, [parsedData, jobDescription]);
 
   // Handle Drag & Drop File Selection
   const handleFileChange = (e) => {
@@ -125,14 +160,13 @@ export default function ResumeStudio() {
       if (inputMode === 'upload' && selectedFile) {
         const formData = new FormData();
         formData.append('resume', selectedFile);
-        res = await fetch('http://localhost:5000/api/resume/parse', {
+        res = await apiFetch('/api/resume/parse', {
           method: 'POST',
           body: formData,
         });
       } else {
-        res = await fetch('http://localhost:5000/api/resume/parse', {
+        res = await apiFetch('/api/resume/parse', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ resumeText }),
         });
       }
@@ -140,6 +174,13 @@ export default function ResumeStudio() {
       const json = await res.json();
       if (json.data) {
         setParsedData(json.data);
+        const rawExtracted = json.rawText || resumeText || `${json.data.fullName || ''} — ${json.data.headline || ''}\nSkills: ${(json.data.skills || []).join(', ')}`;
+        saveSharedResumeProfile({
+          fileName: selectedFile?.name || 'Pasted Resume',
+          fileSize: selectedFile?.size || rawExtracted.length,
+          parsedData: json.data,
+          rawText: rawExtracted,
+        });
       }
     } catch (err) {
       console.warn('API fallback for resume parsing:', err.message);
@@ -186,9 +227,8 @@ export default function ResumeStudio() {
     if (!jobTitle || !company) return;
     setIsGeneratingCoverLetter(true);
     try {
-      const res = await fetch('http://localhost:5000/api/cover-letter/generate', {
+      const res = await apiFetch('/api/cover-letter/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           candidateName: parsedData?.fullName || 'Candidate',
           candidateBackground: parsedData ? JSON.stringify(parsedData) : resumeText || 'Experienced Full Stack Engineer',
@@ -237,6 +277,27 @@ export default function ResumeStudio() {
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
+  };
+
+  const handlePrintPdf = () => {
+    const printWin = window.open('', '_blank', 'width=800,height=900');
+    if (!printWin) return;
+    const escapeHtml = (str = '') => String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    printWin.document.write(`<!doctype html><html><head><title>Cover Letter - ${escapeHtml(company)}</title>
+      <style>body{font-family:Inter,system-ui,sans-serif;padding:48px;color:#0f172a;line-height:1.6;max-width:760px;margin:0 auto;}
+      .hdr{display:flex;justify-content:space-between;border-bottom:2px solid #7c3aed;padding-bottom:14px;margin-bottom:24px;}
+      h1{margin:0;font-size:18px;text-transform:uppercase;letter-spacing:.04em;} .sub{color:#6d28d9;font-size:13px;margin:2px 0 0;}
+      .meta{text-align:right;font-size:12px;color:#475569;} .body{white-space:pre-wrap;font-size:14px;}</style></head><body>
+      <div class="hdr"><div><h1>${escapeHtml(parsedData?.fullName || 'Candidate')}</h1>
+      <p class="sub">${escapeHtml(parsedData?.headline || jobTitle)}</p></div>
+      <div class="meta"><div>${escapeHtml(parsedData?.email || '')}</div><div>${escapeHtml(parsedData?.phone || '')}</div></div></div>
+      <div class="body">${escapeHtml(generatedLetter)}</div></body></html>`);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => printWin.print(), 250);
   };
 
   const wordCount = generatedLetter ? generatedLetter.trim().split(/\s+/).length : 0;
@@ -588,6 +649,31 @@ export default function ResumeStudio() {
                   />
                 </div>
 
+                {/* ATS Keyword Gap Analyzer */}
+                {(keywordGap.matched.length > 0 || keywordGap.missing.length > 0) && (
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-[11px]">
+                    <div className="font-semibold text-slate-300">ATS JD Keyword Match</div>
+                    {keywordGap.matched.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {keywordGap.matched.map(kw => (
+                          <span key={kw} className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                            ✓ {kw}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {keywordGap.missing.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {keywordGap.missing.map(kw => (
+                          <span key={kw} className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                            + Missing: {kw}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   onClick={handleGenerateCoverLetter}
                   disabled={isGeneratingCoverLetter}
@@ -668,13 +754,24 @@ export default function ResumeStudio() {
                     >
                       <Download className="w-3.5 h-3.5" />
                     </button>
+
+                    {/* Styled Print / PDF Export */}
+                    <button
+                      type="button"
+                      onClick={handlePrintPdf}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-xs font-semibold text-white transition-colors cursor-pointer"
+                      title="Print / Export Styled PDF"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>PDF</span>
+                    </button>
                   </div>
                 )}
               </div>
 
               {generatedLetter ? (
                 <div>
-                  {/* VIEW MODE 1: Modern Executive Letterhead Document Preview */}
+                  {/* VIEW MODE 1: Modern Executive Letterhead Document Preview (Editable) */}
                   {viewMode === 'letterhead' ? (
                     <div className="p-6 rounded-2xl bg-slate-900/90 border border-slate-700/80 shadow-2xl space-y-4 text-slate-200 font-sans text-xs leading-relaxed max-h-[520px] overflow-y-auto">
                       {/* Top Letterhead Bar */}
@@ -693,10 +790,13 @@ export default function ResumeStudio() {
                         </div>
                       </div>
 
-                      {/* Letter Content Body */}
-                      <div className="whitespace-pre-wrap leading-relaxed space-y-3 font-normal text-slate-300">
-                        {generatedLetter}
-                      </div>
+                      {/* Inline-editable Letter Content Body */}
+                      <textarea
+                        rows={15}
+                        value={generatedLetter}
+                        onChange={(e) => setGeneratedLetter(e.target.value)}
+                        className="w-full bg-transparent text-slate-300 leading-relaxed focus:outline-none resize-y"
+                      />
                     </div>
                   ) : (
                     /* VIEW MODE 2: Raw Editable Textarea */

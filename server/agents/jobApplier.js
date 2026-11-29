@@ -8,7 +8,7 @@ const fs = require('fs');
 const config = require('../config');
 const { getBrowserAndPage, delay } = require('./linkedinAuth');
 const { scoreJob } = require('./aiService');
-const { saveJob, saveApplication, getAnswerBank, logTaskEvent, logActivity } = require('../firebase/admin');
+const { saveJob, saveApplication, getAnswerBank, logTaskEvent, logActivity, db } = require('../firebase/admin');
 const { BaseAgent } = require('../orchestrator/BaseAgent');
 const { agentRegistry } = require('../orchestrator/AgentRegistry');
 const { notifier } = require('../utils/notifier');
@@ -59,18 +59,23 @@ function resolveLocation(inputLocation) {
     return { location: 'Bengaluru, Karnataka, India', geoId: '105214831' };
   }
   const clean = inputLocation.trim().toLowerCase();
-  if (clean.includes('remote')) {
+  if (clean === 'remote') {
     return { location: '', isRemote: true };
   }
-  for (const [key, mapping] of Object.entries(LOCATION_GEO_MAP)) {
-    if (clean === key || clean.includes(key) || key.includes(clean)) {
-      return mapping;
+  if (LOCATION_GEO_MAP[clean]) {
+    return LOCATION_GEO_MAP[clean];
+  }
+  if (clean.length >= 4) {
+    for (const [key, mapping] of Object.entries(LOCATION_GEO_MAP)) {
+      if (clean === key || clean.split(/[,\s]+/).includes(key)) {
+        return mapping;
+      }
     }
   }
-  return { location: inputLocation };
+  return { location: inputLocation.trim() };
 }
 
-function buildLinkedInJobSearchUrl(keywords, locationInput, easyApplyOnly = true) {
+function buildLinkedInJobSearchUrl(keywords, locationInput, easyApplyOnly = true, options = {}) {
   const resolved = resolveLocation(locationInput);
   let base = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keywords)}`;
   if (resolved.location) {
@@ -79,8 +84,15 @@ function buildLinkedInJobSearchUrl(keywords, locationInput, easyApplyOnly = true
   if (resolved.geoId) {
     base += `&geoId=${resolved.geoId}`;
   }
-  if (resolved.isRemote) {
-    base += `&f_WT=2`;
+  const wtMap = { remote: '2', hybrid: '3', onsite: '1' };
+  const wtCode = wtMap[(options.workplaceType || '').toLowerCase()] || (resolved.isRemote ? '2' : '');
+  if (wtCode) {
+    base += `&f_WT=${wtCode}`;
+  }
+  const tprMap = { '24h': 'r86400', '7d': 'r604800', '30d': 'r2592000' };
+  const tprCode = tprMap[options.datePosted || ''];
+  if (tprCode) {
+    base += `&f_TPR=${tprCode}`;
   }
   if (easyApplyOnly) {
     base += `&f_AL=true`;
@@ -89,12 +101,36 @@ function buildLinkedInJobSearchUrl(keywords, locationInput, easyApplyOnly = true
   return { url: base, resolved };
 }
 
-async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 'Software Engineer', taskId = null, easyApplyOnly = true) {
+async function loadFeedbackSignals() {
+  const signals = { dislikedCompanies: new Set(), likedKeywords: [], dislikedKeywords: [] };
+  if (!db) return signals;
+  try {
+    const snap = await db.collection('feedback').orderBy('created_at', 'desc').limit(50).get();
+    const stopWords = new Set(['senior', 'junior', 'engineer', 'developer', 'software', 'lead', 'staff', 'stack']);
+    snap.forEach(doc => {
+      const d = doc.data();
+      const titleWords = String(d.title || '').toLowerCase().split(/\W+/).filter(w => w.length > 3 && !stopWords.has(w));
+      if (d.isPositive) {
+        signals.likedKeywords.push(...titleWords);
+      } else {
+        if (d.company) signals.dislikedCompanies.add(String(d.company).toLowerCase().trim());
+        signals.dislikedKeywords.push(...titleWords);
+      }
+    });
+  } catch (_) {}
+  return signals;
+}
+
+async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 'Software Engineer', taskId = null, easyApplyOnly = true, searchOptions = {}) {
   const { browser, page } = await getBrowserAndPage(false);
   const found = [];
 
   try {
-    const { url, resolved } = buildLinkedInJobSearchUrl(keywords, location, easyApplyOnly);
+    const [candidateProfile, feedbackSignals] = await Promise.all([
+      getAnswerBank().catch(() => ({})),
+      loadFeedbackSignals(),
+    ]);
+    const { url, resolved } = buildLinkedInJobSearchUrl(keywords, location, easyApplyOnly, searchOptions);
     const displayLocation = resolved.location || (resolved.isRemote ? 'Remote' : location);
     
     if (taskId) await logTaskEvent(taskId, `🔍 Scanning LinkedIn for ${easyApplyOnly ? 'Easy Apply ' : ''}jobs: "${keywords}" in ${displayLocation}...`);
@@ -177,7 +213,7 @@ async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 
     for (const job of rawJobs.slice(0, maxJobs)) {
       try {
         // Multi-Factor AI Match Scoring
-        const fit = await scoreJob(job.title, job.company, `${job.title} at ${job.company}`, goal);
+        const fit = await scoreJob(job.title, job.company, `${job.title} at ${job.company}`, goal, candidateProfile, feedbackSignals);
 
         const jobRecord = {
           id: job.id,
@@ -186,7 +222,9 @@ async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 
           location: job.location || displayLocation,
           link: job.link,
           score: fit.score,
+          matchScore: fit.score,
           match_reason: fit.reason,
+          matchReason: fit.reason,
           breakdown: fit.breakdown || null,
           easy_apply: true,
           status: 'DISCOVERED',
@@ -216,6 +254,16 @@ async function scoutJobs(keywords, location = 'Bengaluru', maxJobs = 15, goal = 
 async function answerCustomQuestion(promptText, answers = {}) {
   if (!promptText) return answers.years_experience || '4';
   const clean = promptText.toLowerCase();
+
+  // Check user-defined custom Q&A rules from Answer Bank first
+  if (Array.isArray(answers.custom_qa)) {
+    for (const rule of answers.custom_qa) {
+      const kw = (rule?.keyword || '').trim().toLowerCase();
+      if (kw && clean.includes(kw) && rule.answer !== undefined && rule.answer !== '') {
+        return String(rule.answer);
+      }
+    }
+  }
 
   if (/notice|start date|joining/i.test(clean)) {
     return String(answers.notice_days || '30').replace(/\D/g, '') || '30';
@@ -607,8 +655,12 @@ class JobScoutAgent extends BaseAgent {
     const maxJobs = payload.max_jobs || 12;
     const goal = payload.goal || context.candidate.headline || 'Full Stack Engineer';
     const easyApplyOnly = payload.easyApplyOnly !== false;
+    const searchOptions = {
+      datePosted: payload.datePosted || '',
+      workplaceType: payload.workplaceType || '',
+    };
 
-    const jobs = await scoutJobs(keywords, location, maxJobs, goal, context.task.taskId, easyApplyOnly);
+    const jobs = await scoutJobs(keywords, location, maxJobs, goal, context.task.taskId, easyApplyOnly, searchOptions);
     return { count: jobs.length, jobs };
   }
 

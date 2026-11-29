@@ -9,6 +9,7 @@ import {
   KeyRound,
   ExternalLink
 } from 'lucide-react';
+import { apiFetch } from '../utils/api';
 
 export default function Topbar({ 
   activeTab, 
@@ -21,7 +22,7 @@ export default function Topbar({
   useEffect(() => {
     const checkAuthStatus = async () => {
       try {
-        const res = await fetch('http://localhost:5000/api/health');
+        const res = await apiFetch('/api/health');
         if (res.ok) {
           const data = await res.json();
           setIsAuthenticated(Boolean(data.sessionActive));

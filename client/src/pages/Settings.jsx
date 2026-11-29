@@ -8,9 +8,12 @@ import {
   Loader2,
   Bell,
   Send,
-  TrendingUp
+  TrendingUp,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import { updateAnswerBank, enqueueTask } from '../firebase/taskQueue';
+import { apiFetch } from '../utils/api';
 
 export default function Settings({ settings = {}, onOpenTerminal }) {
   const [formData, setFormData] = useState({
@@ -28,7 +31,13 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
     phone: '+91 9182766890',
     headline: 'Senior Full Stack Software Engineer',
     skills: 'React, Node.js, TypeScript, Python, Firebase, Cloud Architecture, PostgreSQL, SQL',
+    custom_qa: [
+      { keyword: 'relocate', answer: 'Yes' },
+      { keyword: 'driving license', answer: 'Yes' },
+    ],
   });
+  const [newRuleKeyword, setNewRuleKeyword] = useState('');
+  const [newRuleAnswer, setNewRuleAnswer] = useState('');
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -41,12 +50,12 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
   const [warmupStatus, setWarmupStatus] = useState(null);
 
   useEffect(() => {
-    fetch('http://localhost:5000/api/notifications/status')
+    apiFetch('/api/notifications/status')
       .then(r => r.json())
       .then(setNotifStatus)
       .catch(() => {});
 
-    fetch('http://localhost:5000/api/quotas/warmup')
+    apiFetch('/api/quotas/warmup')
       .then(r => r.json())
       .then(d => d.warmup && setWarmupStatus(d.warmup))
       .catch(() => {});
@@ -56,7 +65,7 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
     setIsTestingNotif(true);
     setNotifTestMessage(null);
     try {
-      const res = await fetch('http://localhost:5000/api/notifications/test', { method: 'POST' });
+      const res = await apiFetch('/api/notifications/test', { method: 'POST' });
       const data = await res.json();
       setNotifTestMessage(data.message || (data.success ? 'Notification sent!' : 'Error dispatching'));
     } catch (err) {
@@ -91,7 +100,7 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
   const handleLaunchLoginHelper = async () => {
     setIsTriggeringLogin(true);
     try {
-      fetch('http://localhost:5000/api/auth/interactive-login', { method: 'POST' }).catch(() => {});
+      apiFetch('/api/auth/interactive-login', { method: 'POST' }).catch(() => {});
       await enqueueTask('MANUAL_LOGIN', {});
       if (onOpenTerminal) onOpenTerminal();
     } catch (err) {
@@ -286,6 +295,72 @@ export default function Settings({ settings = {}, onOpenTerminal }) {
               onChange={(e) => setFormData({ ...formData, skills: e.target.value })}
               className="w-full px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-blue-500"
             />
+          </div>
+
+          {/* Custom Easy Apply Q&A Keyword Rules */}
+          <div className="md:col-span-2 pt-2 border-t border-slate-800/80 space-y-3">
+            <div>
+              <label className="block text-slate-300 font-semibold">Custom Easy Apply Q&amp;A Rules</label>
+              <p className="text-[11px] text-slate-400">
+                Match custom employer screening prompts by keyword (checked before AI fallback). Remember to click <strong>Save Answer Bank</strong> above after adding or removing rules.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              {(formData.custom_qa || []).map((rule, idx) => (
+                <div key={idx} className="flex items-center gap-2 bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-2">
+                  <span className="text-[11px] font-mono text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/20">
+                    if prompt contains &quot;{rule.keyword}&quot;
+                  </span>
+                  <span className="text-slate-500">&rarr;</span>
+                  <span className="flex-1 font-semibold text-slate-200">{rule.answer}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFormData(prev => ({
+                      ...prev,
+                      custom_qa: (prev.custom_qa || []).filter((_, i) => i !== idx),
+                    }))}
+                    className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                    title="Remove rule"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newRuleKeyword}
+                onChange={(e) => setNewRuleKeyword(e.target.value)}
+                placeholder="Prompt keyword (e.g., notice period, citizenship)"
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+              />
+              <input
+                type="text"
+                value={newRuleAnswer}
+                onChange={(e) => setNewRuleAnswer(e.target.value)}
+                placeholder="Auto-fill answer (e.g., 30, Yes)"
+                className="sm:w-48 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!newRuleKeyword.trim() || !newRuleAnswer.trim()) return;
+                  setFormData(prev => ({
+                    ...prev,
+                    custom_qa: [...(prev.custom_qa || []), { keyword: newRuleKeyword.trim(), answer: newRuleAnswer.trim() }],
+                  }));
+                  setNewRuleKeyword('');
+                  setNewRuleAnswer('');
+                }}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-blue-400" />
+                <span>Add Rule</span>
+              </button>
+            </div>
           </div>
         </div>
       </form>

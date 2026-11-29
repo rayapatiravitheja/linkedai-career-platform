@@ -38,7 +38,8 @@ import {
   Maximize2,
   Minimize2,
   ArrowLeft,
-  FileCheck
+  FileCheck,
+  Printer
 } from 'lucide-react';
 import {
   generatePersonalizedQuestionsApi,
@@ -47,7 +48,10 @@ import {
   saveInterviewSessionApi,
   fetchInterviewSessionsApi,
   deleteInterviewSessionApi,
+  getSharedResumeProfile,
+  saveSharedResumeProfile,
 } from '../firebase/taskQueue';
+import { apiFetch } from '../utils/api';
 
 const ROLES = [
   'Senior Full Stack Engineer',
@@ -117,7 +121,7 @@ const SENIORITY_LEVELS = [
   'Engineering Manager / Tech Lead',
 ];
 
-export default function MockInterview({ onExit }) {
+export default function MockInterview({ onExit, prefill = null, scoutedJobs = [], applications = [] }) {
   // Stage & Navigation
   const [stage, setStage] = useState('setup'); // 'setup' | 'interview' | 'report' | 'history'
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -180,6 +184,7 @@ export default function MockInterview({ onExit }) {
 
   // Voice Recording + Speech-to-Text State
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [localAudioMap, setLocalAudioMap] = useState({}); // { [questionIdx]: objectUrl }
   const [isSpeakingTTS, setIsSpeakingTTS] = useState(false);
@@ -187,6 +192,7 @@ export default function MockInterview({ onExit }) {
   const mediaRecorderRef = useRef(null);
   const speechRecRef = useRef(null);
   const audioChunksRef = useRef([]);
+  const liveTranscriptRef = useRef('');
   const timerRef = useRef(null);
   const fileUploadRef = useRef(null);
 
@@ -202,13 +208,31 @@ export default function MockInterview({ onExit }) {
   const [selectedReplaySession, setSelectedReplaySession] = useState(null);
   const [expandedTurnIdx, setExpandedTurnIdx] = useState(0);
 
-  // Load past session history on mount
+  // Load past session history & shared resume profile + prefill on mount
   useEffect(() => {
     fetchInterviewSessionsApi().then(setSessionHistory).catch(() => {});
+    const shared = getSharedResumeProfile();
+    if (shared?.rawText && !resumeContext) {
+      setResumeContext(shared.rawText);
+      setUploadedResume({
+        fileName: shared.fileName || 'Synced Resume Profile',
+        fileSize: shared.fileSize || shared.rawText.length,
+        parsedData: shared.parsedData || null,
+      });
+    }
     return () => {
       stopAllMedia();
     };
   }, []);
+
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.targetRole) {
+      setTargetRole(ROLES.includes(prefill.targetRole) ? prefill.targetRole : prefill.targetRole);
+    }
+    if (prefill.company) setCompany(prefill.company);
+    if (prefill.jobDescription) setJobDescription(prefill.jobDescription);
+  }, [prefill]);
 
   const stopAllMedia = () => {
     try {
@@ -249,7 +273,7 @@ export default function MockInterview({ onExit }) {
     try {
       const formData = new FormData();
       formData.append('resume', file);
-      const res = await fetch('http://localhost:5000/api/resume/parse', {
+      const res = await apiFetch('/api/resume/parse', {
         method: 'POST',
         body: formData,
       });
@@ -258,11 +282,13 @@ export default function MockInterview({ onExit }) {
         const d = json.data || {};
         const fullExtractedText = json.rawText || `${d.fullName || ''} — ${d.headline || ''}\nSkills: ${(d.skills || []).join(', ')}\nExperience: ${d.yearsOfExperience || ''} years`;
         setResumeContext(fullExtractedText);
-        setUploadedResume({
+        const resumeInfo = {
           fileName: file.name,
           fileSize: file.size,
           parsedData: d,
-        });
+        };
+        setUploadedResume(resumeInfo);
+        saveSharedResumeProfile({ ...resumeInfo, rawText: fullExtractedText });
         return;
       }
       alert(json.error || 'Could not extract text from uploaded resume file.');
@@ -389,15 +415,39 @@ export default function MockInterview({ onExit }) {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
 
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         if (audioRetention === 'local-replay') {
-          const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
           const url = URL.createObjectURL(blob);
           setLocalAudioMap(prev => ({ ...prev, [activeIdx]: url }));
         }
         stream.getTracks().forEach(t => t.stop());
+
+        // Fallback to server-side Gemini audio transcription if browser STT left answer blank
+        const existingText = pendingFollowUpQ ? followUpAnswer : currentAnswer;
+        if (!liveTranscriptRef.current.trim() && !existingText.trim() && blob.size > 500) {
+          setIsTranscribingAudio(true);
+          try {
+            const fd = new FormData();
+            fd.append('audio', blob, 'voice_answer.webm');
+            const trRes = await apiFetch('/api/interview/transcribe', { method: 'POST', body: fd });
+            if (trRes.ok) {
+              const trJson = await trRes.json();
+              if (trJson.transcript) {
+                if (pendingFollowUpQ) {
+                  setFollowUpAnswer(trJson.transcript);
+                } else {
+                  setCurrentAnswer(trJson.transcript);
+                }
+              }
+            }
+          } catch (_) {} finally {
+            setIsTranscribingAudio(false);
+          }
+        }
       };
 
+      liveTranscriptRef.current = '';
       recorder.start();
       setIsRecording(true);
       setRecordingSeconds(0);
@@ -425,6 +475,7 @@ export default function MockInterview({ onExit }) {
             }
           }
           const combined = (finalTranscript + interim).trim();
+          liveTranscriptRef.current = combined;
           if (pendingFollowUpQ) {
             setFollowUpAnswer(combined);
           } else {
@@ -806,9 +857,40 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           {/* Left Column: Interview Parameters & 5 Interview Types (7 cols) */}
           <div className="lg:col-span-7 space-y-5">
             <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
-              <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
-                <Target className="w-4 h-4 text-purple-400" />
-                <h3 className="font-bold text-white text-sm">Configure AI Interview Session</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                <div className="flex items-center gap-2">
+                  <Target className="w-4 h-4 text-purple-400" />
+                  <h3 className="font-bold text-white text-sm">Configure AI Interview Session</h3>
+                </div>
+                {(applications.length > 0 || scoutedJobs.length > 0) && (
+                  <select
+                    aria-label="Import Role from Pipeline"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      const allItems = [
+                        ...applications.map(a => ({ id: `app_${a.id}`, title: a.title, company: a.company, jd: a.notes || '' })),
+                        ...scoutedJobs.map(j => ({ id: `job_${j.id}`, title: j.title, company: j.company, jd: j.matchReason || j.match_reason || '' })),
+                      ];
+                      const chosen = allItems.find(x => x.id === val);
+                      if (chosen) {
+                        if (chosen.title) setTargetRole(chosen.title);
+                        if (chosen.company) setCompany(chosen.company);
+                        if (chosen.jd) setJobDescription(chosen.jd);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-200 max-w-[230px]"
+                  >
+                    <option value="">Import Role from Pipeline...</option>
+                    {applications.slice(0, 8).map(a => (
+                      <option key={`app_${a.id}`} value={`app_${a.id}`}>{a.title} @ {a.company}</option>
+                    ))}
+                    {scoutedJobs.slice(0, 8).map(j => (
+                      <option key={`job_${j.id}`} value={`job_${j.id}`}>Scouted: {j.title} @ {j.company}</option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* 5 Interview Types Selector */}
@@ -849,6 +931,9 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                     onChange={(e) => setTargetRole(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-100 focus:outline-none focus:border-purple-500"
                   >
+                    {!ROLES.includes(targetRole) && targetRole && (
+                      <option value={targetRole}>{targetRole}</option>
+                    )}
                     {ROLES.map((r, i) => <option key={i} value={r}>{r}</option>)}
                   </select>
                 </div>
@@ -1299,6 +1384,12 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                       </button>
                     )}
 
+                    {isTranscribingAudio && (
+                      <span className="flex items-center gap-1.5 text-[11px] text-purple-300 font-semibold">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Transcribing audio...
+                      </span>
+                    )}
+
                     {localAudioMap[activeIdx] && (
                       <audio src={localAudioMap[activeIdx]} controls className="h-8 max-w-[200px]" />
                     )}
@@ -1491,6 +1582,14 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Export Report</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print / PDF</span>
                 </button>
               </div>
             </div>

@@ -12,9 +12,14 @@ import {
   Briefcase,
   Building2,
   Trash2,
-  X
+  X,
+  Mic,
+  FileText,
+  Calendar,
+  Save
 } from 'lucide-react';
-import { updateApplicationStatus, saveApplicationToFirestore, enqueueTask } from '../firebase/taskQueue';
+import { updateApplicationStatus, updateApplicationFields, saveApplicationToFirestore, enqueueTask } from '../firebase/taskQueue';
+import { apiUrl } from '../utils/api';
 
 const COLUMNS = [
   { id: 'Wishlist', title: 'Wishlist', color: 'border-slate-700 bg-slate-900/30' },
@@ -26,9 +31,15 @@ const COLUMNS = [
   { id: 'Rejected', title: 'Rejected', color: 'border-rose-500/30 bg-rose-500/5' },
 ];
 
-export default function Applications({ applications = [] }) {
+export default function Applications({ applications = [], onOpenMockInterview, onOpenCoverLetter }) {
   const [viewMode, setViewMode] = useState('kanban'); // 'kanban' | 'table'
   const [selectedApp, setSelectedApp] = useState(null);
+  const [draggedAppId, setDraggedAppId] = useState(null);
+  const [dragOverColId, setDragOverColId] = useState(null);
+  const [editNotes, setEditNotes] = useState('');
+  const [editFollowUpDate, setEditFollowUpDate] = useState('');
+  const [isSavingMeta, setIsSavingMeta] = useState(false);
+  const [dupWarning, setDupWarning] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newApp, setNewApp] = useState({
     title: '',
@@ -37,6 +48,26 @@ export default function Applications({ applications = [] }) {
     status: 'Wishlist',
     notes: '',
   });
+
+  const openAppModal = (app) => {
+    setSelectedApp(app);
+    setEditNotes(app.notes || '');
+    setEditFollowUpDate(app.interviewDate || app.followUpDate || '');
+  };
+
+  const handleSaveAppMeta = async () => {
+    if (!selectedApp?.id) return;
+    setIsSavingMeta(true);
+    try {
+      await updateApplicationFields(selectedApp.id, {
+        notes: editNotes,
+        interviewDate: editFollowUpDate,
+      });
+      setSelectedApp(prev => (prev ? { ...prev, notes: editNotes, interviewDate: editFollowUpDate } : null));
+    } finally {
+      setIsSavingMeta(false);
+    }
+  };
 
   const handleStatusChange = async (appId, newStatus) => {
     try {
@@ -47,6 +78,16 @@ export default function Applications({ applications = [] }) {
   };
 
   const handleApprove = async (app) => {
+    const alreadySubmitted = applications.some(
+      a => a.id !== app.id && a.status === 'Applied' &&
+      ((a.jobId && a.jobId === app.jobId) ||
+       (a.title?.toLowerCase() === app.title?.toLowerCase() && a.company?.toLowerCase() === app.company?.toLowerCase()))
+    );
+    if (alreadySubmitted) {
+      setDupWarning(`Duplicate prevented: "${app.title}" at ${app.company} is already Applied.`);
+      setTimeout(() => setDupWarning(''), 4000);
+      return;
+    }
     try {
       await enqueueTask('APPLY_JOB', {
         jobId: app.jobId || app.id,
@@ -65,6 +106,15 @@ export default function Applications({ applications = [] }) {
   const handleCreateApp = async (e) => {
     e.preventDefault();
     if (!newApp.title || !newApp.company) return;
+    const duplicate = applications.some(
+      a => a.title?.toLowerCase() === newApp.title.trim().toLowerCase() &&
+           a.company?.toLowerCase() === newApp.company.trim().toLowerCase()
+    );
+    if (duplicate) {
+      setDupWarning(`"${newApp.title}" at ${newApp.company} already exists in your pipeline.`);
+      setTimeout(() => setDupWarning(''), 4000);
+      return;
+    }
     try {
       await saveApplicationToFirestore({
         ...newApp,
@@ -117,15 +167,38 @@ export default function Applications({ applications = [] }) {
         </button>
       </div>
 
+      {dupWarning && (
+        <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs font-semibold">
+          {dupWarning}
+        </div>
+      )}
+
       {/* KANBAN BOARD VIEW */}
       {viewMode === 'kanban' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 items-start overflow-x-auto pb-4">
           {COLUMNS.map((col) => {
             const colApps = applications.filter(a => (a.status || 'Wishlist') === col.id);
+            const isDragTarget = dragOverColId === col.id;
             return (
               <div
                 key={col.id}
-                className={`rounded-2xl border p-4 space-y-3 min-w-[220px] backdrop-blur-md ${col.color}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverColId(col.id);
+                }}
+                onDragLeave={() => setDragOverColId(null)}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  setDragOverColId(null);
+                  const droppedId = draggedAppId || e.dataTransfer.getData('text/plain');
+                  setDraggedAppId(null);
+                  if (droppedId) {
+                    await handleStatusChange(droppedId, col.id);
+                  }
+                }}
+                className={`rounded-2xl border p-4 space-y-3 min-w-[220px] backdrop-blur-md transition-all ${col.color} ${
+                  isDragTarget ? 'ring-2 ring-blue-500 border-blue-500/70' : ''
+                }`}
               >
                 {/* Column Header */}
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
@@ -142,8 +215,17 @@ export default function Applications({ applications = [] }) {
                   {colApps.map((app) => (
                     <div
                       key={app.id}
-                      onClick={() => setSelectedApp(app)}
-                      className="glass-card p-3.5 rounded-xl border border-slate-800/80 hover:border-blue-500/50 transition-all cursor-pointer space-y-2 group shadow-sm"
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggedAppId(app.id);
+                        e.dataTransfer.setData('text/plain', app.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedAppId(null);
+                        setDragOverColId(null);
+                      }}
+                      onClick={() => openAppModal(app)}
+                      className="glass-card p-3.5 rounded-xl border border-slate-800/80 hover:border-blue-500/50 transition-all cursor-grab active:cursor-grabbing space-y-2 group shadow-sm"
                     >
                       <div className="flex items-start justify-between gap-1">
                         <h5 className="font-bold text-white text-xs leading-tight group-hover:text-blue-400 transition-colors">
@@ -255,7 +337,7 @@ export default function Applications({ applications = [] }) {
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <button
-                        onClick={() => setSelectedApp(app)}
+                        onClick={() => openAppModal(app)}
                         className="text-xs text-blue-400 hover:text-blue-300 font-semibold"
                       >
                         Inspect
@@ -286,7 +368,7 @@ export default function Applications({ applications = [] }) {
               <p className="text-xs text-slate-400">{selectedApp.company} &bull; {selectedApp.location}</p>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2 text-xs">
+            <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2.5 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-400">Current Status:</span>
                 <span className="font-bold text-white">{selectedApp.status}</span>
@@ -295,11 +377,77 @@ export default function Applications({ applications = [] }) {
                 <span className="text-slate-400">AI Match Rating:</span>
                 <span className="font-bold text-emerald-400">{selectedApp.matchScore || 85}%</span>
               </div>
-              {selectedApp.notes && (
-                <div className="pt-2 border-t border-slate-800/60">
-                  <span className="text-slate-400 block mb-1">Notes:</span>
-                  <p className="text-slate-300">{selectedApp.notes}</p>
+              <div className="pt-2 border-t border-slate-800/60 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-400 flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-purple-400" /> Follow-up / Interview Date
+                  </label>
+                  <input
+                    type="date"
+                    value={editFollowUpDate}
+                    onChange={(e) => setEditFollowUpDate(e.target.value)}
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs"
+                  />
                 </div>
+                <div>
+                  <span className="text-slate-400 block mb-1">Notes &amp; Job Description Snippet:</span>
+                  <textarea
+                    rows={3}
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder="Add interview prep notes, recruiter contacts, or JD requirements..."
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveAppMeta}
+                    disabled={isSavingMeta}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3 h-3 text-blue-400" />
+                    <span>{isSavingMeta ? 'Saving...' : 'Save Notes & Date'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Cross-Module Quick Prep Actions */}
+            <div className="grid grid-cols-2 gap-2.5">
+              {onOpenMockInterview && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenMockInterview({
+                      targetRole: selectedApp.title,
+                      company: selectedApp.company,
+                      jobDescription: editNotes || selectedApp.notes || '',
+                    });
+                    setSelectedApp(null);
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-200 text-xs font-semibold cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Practice Mock Interview</span>
+                </button>
+              )}
+              {onOpenCoverLetter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCoverLetter({
+                      jobTitle: selectedApp.title,
+                      company: selectedApp.company,
+                      jobDescription: editNotes || selectedApp.notes || '',
+                    });
+                    setSelectedApp(null);
+                  }}
+                  className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-200 text-xs font-semibold cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Tailor Cover Letter</span>
+                </button>
               )}
             </div>
 
@@ -330,7 +478,7 @@ export default function Applications({ applications = [] }) {
                 </span>
                 <div className="rounded-xl overflow-hidden border border-slate-800 bg-black">
                   <img
-                    src={selectedApp.screenshotUrl || (selectedApp.proof_screenshot && selectedApp.proof_screenshot.startsWith('http') ? selectedApp.proof_screenshot : `http://localhost:5000/screenshots/${selectedApp.proof_screenshot.split(/[\\/]/).pop()}`)}
+                    src={selectedApp.screenshotUrl || (selectedApp.proof_screenshot && selectedApp.proof_screenshot.startsWith('http') ? selectedApp.proof_screenshot : apiUrl(`/screenshots/${selectedApp.proof_screenshot.split(/[\\/]/).pop()}`))}
                     alt="Application preview screenshot"
                     className="w-full object-cover max-h-64"
                   />

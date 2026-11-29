@@ -25,19 +25,27 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
   const [keywords, setKeywords] = useState('Full Stack Engineer');
   const [location, setLocation] = useState('Bengaluru');
   const [easyApplyOnly, setEasyApplyOnly] = useState(true);
+  const [datePosted, setDatePosted] = useState('');
+  const [workplaceType, setWorkplaceType] = useState('');
+  const [minScoreFilter, setMinScoreFilter] = useState(0);
   const [isScouting, setIsScouting] = useState(false);
+  const [isBatchQueuing, setIsBatchQueuing] = useState(false);
   const [applyingJobId, setApplyingJobId] = useState(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [feedbackSent, setFeedbackSent] = useState({});
   const [rejectionModalJobId, setRejectionModalJobId] = useState(null);
 
-  const handleFeedback = async (jobId, isPositive, reason = '') => {
+  const handleFeedback = async (job, isPositive, reason = '') => {
+    const jobId = job.id || job.jobId;
     setFeedbackSent(prev => ({ ...prev, [jobId]: isPositive ? 'up' : 'down' }));
     setRejectionModalJobId(null);
     try {
       if (db) {
         await addDoc(collection(db, 'feedback'), {
           jobId,
+          title: job.title || '',
+          company: job.company || '',
+          location: job.location || '',
           isPositive,
           reason,
           created_at: serverTimestamp(),
@@ -55,6 +63,8 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
         keywords,
         location,
         easyApplyOnly,
+        datePosted,
+        workplaceType,
       });
       if (onOpenTerminal) onOpenTerminal();
     } catch (err) {
@@ -108,6 +118,26 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
     return applications.some(a => (a.jobId === jobId || a.id === jobId) && (a.status === 'Awaiting Approval' || a.status === 'Pending Approval'));
   };
 
+  const handleBatchApplyTopMatches = async () => {
+    const candidates = filteredJobs
+      .filter(j => {
+        const jId = j.id || j.jobId;
+        const sc = j.matchScore ?? j.score ?? 85;
+        return sc >= 85 && !isJobApplied(jId) && !isJobQueued(jId) && !isJobAwaitingApproval(jId);
+      })
+      .slice(0, 5);
+
+    if (!candidates.length) return;
+    setIsBatchQueuing(true);
+    try {
+      for (const job of candidates) {
+        await handleApply(job);
+      }
+    } finally {
+      setIsBatchQueuing(false);
+    }
+  };
+
   const handleApproveJob = async (job) => {
     setApplyingJobId(job.id || job.jobId);
     try {
@@ -128,12 +158,21 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
 
   const filteredJobs = jobs.filter(j => {
     const q = filterQuery.toLowerCase();
+    const sc = j.matchScore ?? j.score ?? 85;
+    if (minScoreFilter > 0 && sc < minScoreFilter) return false;
     return (
+      !q ||
       (j.title && j.title.toLowerCase().includes(q)) ||
       (j.company && j.company.toLowerCase().includes(q)) ||
       (j.location && j.location.toLowerCase().includes(q))
     );
   });
+
+  const topMatchQueueableCount = filteredJobs.filter(j => {
+    const jId = j.id || j.jobId;
+    const sc = j.matchScore ?? j.score ?? 85;
+    return sc >= 85 && !isJobApplied(jId) && !isJobQueued(jId) && !isJobAwaitingApproval(jId);
+  }).length;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -197,23 +236,51 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
           </button>
         </form>
 
-        {/* Quick Location Pills */}
-        <div className="flex flex-wrap items-center gap-2 pt-3 mt-3 border-t border-slate-800/80 text-xs text-slate-400">
-          <span className="font-semibold text-slate-400">Quick Locations:</span>
-          {['Bengaluru', 'Hyderabad', 'Pune', 'Remote', 'India'].map((loc) => (
-            <button
-              key={loc}
-              type="button"
-              onClick={() => setLocation(loc)}
-              className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all ${
-                location.toLowerCase() === loc.toLowerCase()
-                  ? 'bg-blue-600/30 border-blue-500 text-blue-300 shadow-sm shadow-blue-500/20'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-              }`}
+        {/* Quick Location Pills + LinkedIn Search Filters */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 mt-3 border-t border-slate-800/80 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-400">Quick Locations:</span>
+            {['Bengaluru', 'Hyderabad', 'Pune', 'Remote', 'India'].map((loc) => (
+              <button
+                key={loc}
+                type="button"
+                onClick={() => setLocation(loc)}
+                className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-all ${
+                  location.toLowerCase() === loc.toLowerCase()
+                    ? 'bg-blue-600/30 border-blue-500 text-blue-300 shadow-sm shadow-blue-500/20'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                {loc}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Date Posted Filter"
+              value={datePosted}
+              onChange={(e) => setDatePosted(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
             >
-              {loc}
-            </button>
-          ))}
+              <option value="">Any Time</option>
+              <option value="24h">Past 24 Hours</option>
+              <option value="7d">Past Week</option>
+              <option value="30d">Past Month</option>
+            </select>
+
+            <select
+              aria-label="Workplace Filter"
+              value={workplaceType}
+              onChange={(e) => setWorkplaceType(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+            >
+              <option value="">Any Workplace</option>
+              <option value="remote">Remote Only</option>
+              <option value="hybrid">Hybrid</option>
+              <option value="onsite">On-site</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -227,14 +294,47 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
           </span>
         </div>
 
-        <div className="w-full sm:w-72 relative">
-          <input
-            type="text"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder="Search filtered roles..."
-            className="w-full px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-slate-700"
-          />
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 text-[11px]">
+            {[
+              { label: 'All', val: 0 },
+              { label: '75%+', val: 75 },
+              { label: '85%+', val: 85 },
+            ].map(opt => (
+              <button
+                key={opt.val}
+                type="button"
+                onClick={() => setMinScoreFilter(opt.val)}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                  minScoreFilter === opt.val ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {topMatchQueueableCount > 0 && (
+            <button
+              type="button"
+              onClick={handleBatchApplyTopMatches}
+              disabled={isBatchQueuing}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isBatchQueuing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              <span>Queue Top Matches ({Math.min(5, topMatchQueueableCount)})</span>
+            </button>
+          )}
+
+          <div className="flex-1 sm:w-56 relative">
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter roles..."
+              className="w-full px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-slate-700"
+            />
+          </div>
         </div>
       </div>
 
@@ -245,7 +345,8 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
           const queued = isJobQueued(job.id || job.jobId);
           const isApplying = applyingJobId === (job.id || job.jobId);
 
-          const score = job.matchScore || 85;
+          const score = job.matchScore ?? job.score ?? 85;
+          const matchReason = job.matchReason ?? job.match_reason;
           const scoreColor = score >= 90 ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' :
                              score >= 75 ? 'text-blue-400 border-blue-500/30 bg-blue-500/10' :
                              'text-amber-400 border-amber-500/30 bg-amber-500/10';
@@ -273,9 +374,9 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
                 </div>
 
                 {/* AI Fit Verdict */}
-                {job.matchReason && (
+                {matchReason && (
                   <p className="text-xs text-slate-400 bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/80 leading-relaxed">
-                    <strong className="text-slate-300 font-semibold">AI Fit Analysis:</strong> {job.matchReason}
+                    <strong className="text-slate-300 font-semibold">AI Fit Analysis:</strong> {matchReason}
                   </p>
                 )}
 
@@ -305,7 +406,7 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleFeedback(job.id || job.jobId, true)}
+                      onClick={() => handleFeedback(job, true)}
                       className={`p-1.5 rounded-lg border transition-all ${
                         feedbackSent[job.id || job.jobId] === 'up'
                           ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50'
@@ -339,7 +440,7 @@ export default function JobSearch({ jobs = [], applications = [], onOpenTerminal
                         <button
                           key={reason}
                           type="button"
-                          onClick={() => handleFeedback(job.id || job.jobId, false, reason)}
+                          onClick={() => handleFeedback(job, false, reason)}
                           className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] rounded-md transition-colors"
                         >
                           {reason}

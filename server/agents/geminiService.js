@@ -3,8 +3,10 @@
 //  Google Gemini LLM with Dynamic Multi-Category Question Banks & Evaluation
 // ================================================================
 
+const fs = require('fs');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const config = require('../config');
+const { db } = require('../firebase/admin');
 const {
   AIQuestionsOutputSchema,
   AIFollowUpOutputSchema,
@@ -1085,8 +1087,20 @@ async function generatePersonalizedInterview(params) {
 
   const hasJD = Boolean((jobDescription || '').trim().length > 10);
   const historyKey = `${sessionKey}:${interviewType}`;
+  const safeDocKey = historyKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  let persistedRecent = [];
+  if (db) {
+    try {
+      const histSnap = await db.collection('interview_question_history').doc(safeDocKey).get();
+      if (histSnap.exists && Array.isArray(histSnap.data()?.questions)) {
+        persistedRecent = histSnap.data().questions;
+      }
+    } catch (_) {}
+  }
+
   const serverRecent = (recentAskedBySessionType.get(historyKey) || []).filter(q => !q.startsWith('__key:'));
-  const mergedExcludes = Array.from(new Set([...excludeQuestions, ...serverRecent])).slice(-25);
+  const mergedExcludes = Array.from(new Set([...excludeQuestions, ...serverRecent, ...persistedRecent])).slice(-35);
 
   const fallbackFn = () => buildFallbackPersonalizedInterview(params);
 
@@ -1148,9 +1162,18 @@ Return STRICTLY valid JSON matching this schema without markdown fences:
   const { data, isFallback, validationIssues } = await callGeminiValidated(prompt, AIQuestionsOutputSchema, fallbackFn);
   const finalQuestions = data.questions.slice(0, count);
 
-  if (!isFallback) {
-    const prev = recentAskedBySessionType.get(historyKey) || [];
-    recentAskedBySessionType.set(historyKey, [...prev, ...finalQuestions.map(q => q.question)].slice(-60));
+  const updatedHistory = Array.from(
+    new Set([...serverRecent, ...persistedRecent, ...finalQuestions.map(q => q.question)])
+  ).slice(-60);
+  recentAskedBySessionType.set(historyKey, updatedHistory);
+
+  if (db && finalQuestions.length > 0) {
+    db.collection('interview_question_history').doc(safeDocKey).set({
+      sessionKey,
+      interviewType,
+      questions: updatedHistory,
+      updatedAt: new Date().toISOString(),
+    }, { merge: true }).catch(() => {});
   }
 
   return {
@@ -1473,11 +1496,44 @@ Return STRICTLY valid JSON without markdown fences:
   };
 }
 
+/**
+ * Server-side multimodal transcription using Gemini when browser Web Speech API
+ * is unavailable or captured an empty transcript.
+ */
+async function transcribeAudioWithGemini(filePath, mimeType = 'audio/webm') {
+  const model = getGeminiModel();
+  if (!model || !filePath || !fs.existsSync(filePath)) {
+    return { transcript: '', engine: 'unavailable' };
+  }
+
+  try {
+    const audioBytes = fs.readFileSync(filePath);
+    if (!audioBytes || audioBytes.length < 100) {
+      return { transcript: '', engine: 'empty' };
+    }
+    const result = await model.generateContent([
+      {
+        inlineData: {
+          mimeType: mimeType || 'audio/webm',
+          data: audioBytes.toString('base64'),
+        },
+      },
+      'Transcribe the candidate\'s spoken interview answer cleanly into plain text. Preserve technical terms verbatim. If silent or inaudible, return an empty string.',
+    ]);
+    const transcript = (result?.response?.text() || '').trim();
+    return { transcript, engine: 'gemini-audio' };
+  } catch (err) {
+    console.warn('[Gemini] Audio transcription fallback notice:', err.message);
+    return { transcript: '', engine: 'error' };
+  }
+}
+
 module.exports = {
   parseResume,
   tailorCoverLetter,
   generateInterviewQuestions,
   evaluateInterviewAnswer,
+  transcribeAudioWithGemini,
   callGeminiValidated,
   generatePersonalizedInterview,
   generateLiveFollowUp,
