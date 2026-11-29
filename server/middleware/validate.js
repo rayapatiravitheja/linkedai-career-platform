@@ -120,6 +120,7 @@ const PersonalizedInterviewRequestSchema = z.object({
   language: z.string().max(40).optional().default('English'),
   resumeContext: z.string().max(12000).optional().default(''),
   jobDescription: z.string().max(10000).optional().default(''),
+  excludeQuestions: z.array(z.string()).max(150).optional().default([]),
   count: z.coerce.number().int().min(1).max(10).default(5),
 });
 

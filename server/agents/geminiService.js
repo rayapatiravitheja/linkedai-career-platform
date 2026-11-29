@@ -903,6 +903,13 @@ function extractResumeSignals(resumeContext = '', jobDescription = '') {
   };
 }
 
+// Rolling server-side anti-repeat tracker per sessionKey + interviewType
+const recentAskedBySessionType = new Map();
+
+function normalizeQText(q = '') {
+  return q.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+}
+
 function buildFallbackPersonalizedInterview({
   targetRole,
   interviewType,
@@ -911,252 +918,153 @@ function buildFallbackPersonalizedInterview({
   seniority,
   resumeContext,
   jobDescription,
+  excludeQuestions = [],
+  sessionKey = 'local',
   count = 5,
 }) {
   const signals = extractResumeSignals(resumeContext, jobDescription);
-  const compName = company || companyType || 'our engineering team';
-  const primarySkill = signals.matchedSkills[0] || 'your primary tech stack';
-  const secondarySkill = signals.matchedSkills[1] || primarySkill;
-  const tertiarySkill = signals.matchedSkills[2] || secondarySkill;
-  const projectHook = signals.projectHooks[0] || 'the key system listed on your resume';
-  const projectHook2 = signals.projectHooks[1] || projectHook;
-  const gapSkill = signals.identifiedGaps[0] || tertiarySkill;
+  const compName = (company && company.trim()) ? company.trim() : 'a modern engineering team';
+  const rotatedSkills = shuffleArray(signals.matchedSkills);
+  const rotatedProjects = shuffleArray(signals.projectHooks);
+
+  const s0 = rotatedSkills[0] || 'your primary tech stack';
+  const s1 = rotatedSkills[1] || s0;
+  const s2 = rotatedSkills[2] || s1;
+  const s3 = rotatedSkills[3] || s0;
+  const p0 = rotatedProjects[0] || 'the key system highlighted on your resume';
+  const p1 = rotatedProjects[1] || p0;
+  const gapSkill = signals.identifiedGaps[0] || s2;
 
   const cleanSeniority = (seniority || 'Senior').split('(')[0].trim();
-  const roleLabel = targetRole.toLowerCase().includes(cleanSeniority.toLowerCase().split(' ')[0])
-    ? targetRole
-    : `${cleanSeniority} ${targetRole}`;
 
   const banks = {
     'Technical': [
-      {
-        id: 1,
-        question: `Based on your resume experience with ${primarySkill}, how would you design a fault-tolerant, scalable workflow that handles spikes and retries cleanly without duplicate processing?`,
-        category: 'Technical (Resume Architecture)',
-        difficulty: 'High',
-        evalCriteria: `Deep practical command of ${primarySkill}, idempotency, state consistency, and failure recovery.`,
-        sourceHint: `Resume Skill: ${primarySkill}`
-      },
-      {
-        id: 2,
-        question: `In your work involving ${secondarySkill}, what performance bottlenecks or data-access inefficiencies are most common, and how do you profile and optimize them end-to-end?`,
-        category: 'Technical (Performance & Data)',
-        difficulty: 'Medium',
-        evalCriteria: `Profiling methodology, indexing/caching strategies, and measurable optimization in ${secondarySkill}.`,
-        sourceHint: `Resume Skill: ${secondarySkill}`
-      },
-      {
-        id: 3,
-        question: signals.hasJD
-          ? `Notice the optional JD emphasizes ${gapSkill} alongside your ${primarySkill} background. How would you architect observability and zero-downtime rollouts across those boundaries?`
-          : `Referencing your resume item ("${projectHook}"), walk through how you structured modular boundaries, error handling, and ${tertiarySkill} integration.`,
-        category: 'Technical (Systems & Reliability)',
-        difficulty: 'High',
-        evalCriteria: signals.hasJD ? `Bridging ${gapSkill} with observability and safe deployments.` : `Concrete architectural decisions behind "${projectHook.slice(0, 45)}...".`,
-        sourceHint: signals.hasJD ? `JD Focus: ${gapSkill}` : `Resume Project & ${tertiarySkill}`
-      },
-      {
-        id: 4,
-        question: `When building features with ${primarySkill} and ${secondarySkill}, explain the time/space complexity and caching tradeoffs you evaluate when choosing data structures for fast lookups.`,
-        category: 'Technical (DSA & Tradeoffs)',
-        difficulty: 'Medium',
-        evalCriteria: 'Big-O complexity fluency, memory vs latency tradeoffs, eviction strategies.',
-        sourceHint: `Resume Stack: ${primarySkill} / ${secondarySkill}`
-      },
-      {
-        id: 5,
-        question: `How do you enforce security, input validation, and clean authentication boundaries across services built with ${primarySkill}?`,
-        category: 'Technical (Security & Best Practices)',
-        difficulty: 'Medium',
-        evalCriteria: 'Schema validation, auth token hygiene, protection against injection/CSRF.',
-        sourceHint: `Resume Skill: ${primarySkill}`
-      }
+      { key: 'tech_queue', question: `Based on your resume experience with ${s0}, how would you design a fault-tolerant, idempotent task queue that survives worker crashes without duplicate execution?`, category: 'Technical (System Design)', difficulty: 'High', evalCriteria: `Idempotency keys, lease timeouts, atomic state transitions, and DLQs in ${s0}.`, sourceHint: `Resume Skill: ${s0}` },
+      { key: 'tech_sql_opt', question: `In your work involving ${s1}, what database query bottlenecks or N+1 issues have you resolved, and how do you use indexing or EXPLAIN plans to keep latency predictable?`, category: 'Technical (Database & Perf)', difficulty: 'Medium', evalCriteria: 'Query profiling, composite indexing, connection pooling, and caching strategies.', sourceHint: `Resume Skill: ${s1}` },
+      { key: 'tech_modularity', question: signals.hasJD ? `Notice the optional JD emphasizes ${gapSkill} alongside ${s0}. How would you design observability and zero-downtime deployment across those boundaries?` : `Referencing "${p0}", walk through how you structured modular boundaries, error propagation, and ${s2} integration.`, category: 'Technical (Architecture)', difficulty: 'High', evalCriteria: 'Clean abstraction boundaries, structured logging, circuit breakers, rollout safety.', sourceHint: `Resume Context: ${s2}` },
+      { key: 'tech_dsa_cache', question: `When building latency-sensitive features with ${s0} and ${s1}, explain the time/space complexity tradeoffs between an LRU cache + HashMap vs a Trie or B-Tree index.`, category: 'Technical (DSA & Data Structures)', difficulty: 'Medium', evalCriteria: 'Big-O analysis, memory vs speed tradeoffs, eviction policies.', sourceHint: `Resume Stack: ${s0}` },
+      { key: 'tech_sec_auth', question: `How do you secure authentication boundaries, prevent CSRF/XSS or credential leakage, and enforce authorization across services using ${s0}?`, category: 'Technical (AppSec)', difficulty: 'Medium', evalCriteria: 'HttpOnly SameSite cookies, encryption/hashing, RBAC, strict Zod/schema validation.', sourceHint: `Resume Skill: ${s0}` },
+      { key: 'tech_rate_limit', question: `Design a distributed rate limiter (e.g. Token Bucket vs Sliding Window) to protect an API built with ${s1} from traffic spikes and noisy neighbors.`, category: 'Technical (Scalability)', difficulty: 'High', evalCriteria: 'Atomic Redis Lua counters, burst handling, clock synchronization, graceful 429 responses.', sourceHint: `Core Concept: ${s1}` },
+      { key: 'tech_event_saga', question: `Compare synchronous REST/RPC orchestration against asynchronous event-driven sagas when maintaining eventual consistency across ${s2} microservices.`, category: 'Technical (Distributed Systems)', difficulty: 'High', evalCriteria: 'Outbox pattern, compensating transactions, retry backoff, dead-letter recovery.', sourceHint: `Architecture: ${s2}` },
+      { key: 'tech_memory_leak', question: `How would you diagnose and isolate a creeping memory leak or event-loop stall inside a long-running production worker written in ${s0}?`, category: 'Technical (Debugging & Profiling)', difficulty: 'High', evalCriteria: 'Heap snapshots, allocation timelines, unclosed listeners/timers, resource cleanup.', sourceHint: `Runtime Diagnostics: ${s0}` },
+      { key: 'tech_migration', question: `Walk through how you execute a backward-compatible database schema migration on a live multi-million-row table without locking writes or dropping requests.`, category: 'Technical (Data Engineering)', difficulty: 'High', evalCriteria: 'Expand-and-contract pattern, dual writes, backfill batching, phased constraint activation.', sourceHint: 'Zero-Downtime Operations' },
+      { key: 'tech_realtime', question: `Compare WebSockets, Server-Sent Events (SSE), and short polling for streaming live updates into a ${s0} client UI—what breaks first at 100k concurrent users?`, category: 'Technical (Real-Time Systems)', difficulty: 'Medium', evalCriteria: 'Sticky sessions, pub/sub fan-out, backpressure, reconnection storms.', sourceHint: `Frontend/Real-Time: ${s0}` },
+      { key: 'tech_ci_testing', question: `In your ${s3} projects, how do you structure unit, integration, and end-to-end test pyramids so flaky tests never block critical hotfixes?`, category: 'Technical (Quality & Testing)', difficulty: 'Medium', evalCriteria: 'Test isolation, deterministic mocks/containers, contract testing, fast CI feedback.', sourceHint: `Engineering Rigor: ${s3}` },
+      { key: 'tech_algo_graph', question: `Given a dependency graph of tasks where certain jobs must wait for upstream prerequisites, how do you detect cycles and compute valid execution order in linear time?`, category: 'Technical (DSA & Algorithms)', difficulty: 'Medium', evalCriteria: 'Topological sort (Kahn BFS or DFS 3-color cycle detection), O(V+E) time/space.', sourceHint: 'Algorithms & Graphs' },
+      { key: 'tech_caching_inv', question: `How do you prevent cache stampedes ("thundering herd") and stale-read anomalies when invalidating frequently accessed keys in front of your primary store?`, category: 'Technical (Caching)', difficulty: 'High', evalCriteria: 'Singleflight/request coalescing, probabilistic early expiration, write-through vs cache-aside.', sourceHint: 'High-Throughput Systems' },
+      { key: 'tech_containers', question: `Explain how you optimize container image size, cold-start latency, readiness/liveness probes, and graceful SIGTERM shutdown in production deployments.`, category: 'Technical (DevOps & Cloud)', difficulty: 'Medium', evalCriteria: 'Multi-stage builds, non-root users, draining in-flight connections before exit.', sourceHint: 'Cloud Infrastructure' },
+      { key: 'tech_concurrency', question: `Describe a tricky race condition or concurrency hazard (like double-clicks or parallel webhooks) you encountered or prevented using ${s1}. What primitive solved it?`, category: 'Technical (Concurrency)', difficulty: 'High', evalCriteria: 'Optimistic concurrency (version numbers), SELECT FOR UPDATE, atomic compare-and-set.', sourceHint: `Concurrency: ${s1}` }
     ],
     'Behavioral': [
-      {
-        id: 1,
-        question: `Looking at your resume experience ("${projectHook}"), tell me about a time you disagreed with a peer or stakeholder on technical direction. How did you resolve it?`,
-        category: 'Behavioral (Conflict & Ownership)',
-        difficulty: 'Medium',
-        evalCriteria: 'STAR framework, data-driven persuasion, empathy, and alignment on outcome.',
-        sourceHint: 'Anchored to your Resume Experience'
-      },
-      {
-        id: 2,
-        question: `While working with ${primarySkill}, describe a tough bug, production issue, or setback you personally owned. How did you diagnose it and prevent recurrence?`,
-        category: 'Behavioral (Failure & Accountability)',
-        difficulty: 'High',
-        evalCriteria: 'Blameless accountability, root-cause transparency, concrete systemic follow-through.',
-        sourceHint: `Resume Context: ${primarySkill}`
-      },
-      {
-        id: 3,
-        question: `Share an example from "${projectHook2}" where requirements shifted unexpectedly. How did you adapt scope and still deliver measurable results?`,
-        category: 'Behavioral (Situational Judgment)',
-        difficulty: 'Medium',
-        evalCriteria: 'Proactive scoping, stakeholder checkpoints, incremental delivery, measurable Result.',
-        sourceHint: 'Resume Deliverable Challenge'
-      },
-      {
-        id: 4,
-        question: `Tell me about a time you mentored a teammate or improved engineering quality across your projects without formal authority.`,
-        category: 'Behavioral (Leadership & Teamwork)',
-        difficulty: 'Medium',
-        evalCriteria: 'Influence without authority, code review culture, documentation/tooling leverage.',
-        sourceHint: `${cleanSeniority} leadership signal`
-      },
-      {
-        id: 5,
-        question: `Walk me through a time you had to make a fast pragmatic tradeoff under a tight deadline. How did you communicate risks and address tech debt afterward?`,
-        category: 'Behavioral (Pragmatism)',
-        difficulty: 'Medium',
-        evalCriteria: 'Risk assessment, explicit debt tracking, follow-up cleanup execution.',
-        sourceHint: 'Execution pragmatism'
-      }
+      { key: 'beh_disagree', question: `Looking at your resume experience ("${p0}"), tell me about a time you disagreed with a peer or stakeholder on technical direction. How did you resolve it?`, category: 'Behavioral (Conflict)', difficulty: 'Medium', evalCriteria: 'STAR framework, data-driven persuasion, empathy, alignment.', sourceHint: 'Resume Experience' },
+      { key: 'beh_failure', question: `While working with ${s0}, describe a tough production bug, incident, or mistake you personally owned. How did you fix it and prevent recurrence?`, category: 'Behavioral (Accountability)', difficulty: 'High', evalCriteria: 'Blameless ownership, rapid mitigation, systemic prevention.', sourceHint: `Resume Stack: ${s0}` },
+      { key: 'beh_ambiguity', question: `Share a situation from "${p1}" where requirements were unclear or shifted mid-sprint. How did you create clarity and keep delivery on track?`, category: 'Behavioral (Ambiguity)', difficulty: 'Medium', evalCriteria: 'Proactive scoping, incremental milestones, clear communication.', sourceHint: 'Deliverable Execution' },
+      { key: 'beh_mentor', question: `Tell me about a time you mentored a teammate or lifted code quality standards across a project without having formal management authority.`, category: 'Behavioral (Leadership)', difficulty: 'Medium', evalCriteria: 'Influence without authority, constructive reviews, documentation/tooling leverage.', sourceHint: `${cleanSeniority} Leadership` },
+      { key: 'beh_debt', question: `Walk me through a deadline-driven tradeoff where you shipped a pragmatic solution first. How did you track and pay back the technical debt afterward?`, category: 'Behavioral (Pragmatism)', difficulty: 'Medium', evalCriteria: 'Risk trade-off awareness, explicit cleanup execution.', sourceHint: 'Execution Balance' },
+      { key: 'beh_feedback', question: `Tell me about the hardest piece of constructive criticism you received on a project or design review. How did you respond and what changed afterward?`, category: 'Behavioral (Growth Mindset)', difficulty: 'Medium', evalCriteria: 'Low ego, active listening, tangible behavioral change.', sourceHint: 'Self-Awareness' },
+      { key: 'beh_cross_team', question: `Describe a time you had to unblock a project by coordinating across multiple teams or disciplines with competing priorities.`, category: 'Behavioral (Collaboration)', difficulty: 'High', evalCriteria: 'Alignment on shared business goals, crisp interfaces, empathy.', sourceHint: 'Cross-Functional Impact' },
+      { key: 'beh_say_no', question: `Tell me about a time you had to push back or say "no" to a product manager or stakeholder asking for an unrealistic scope or shortcut.`, category: 'Behavioral (Ownership)', difficulty: 'High', evalCriteria: 'Respectful data-backed pushback, offering viable phased alternatives.', sourceHint: 'Quality Advocacy' },
+      { key: 'beh_rapid_learn', question: `Share an example from "${p0}" where you had to pick up an unfamiliar technology or codebase under pressure and ship quickly.`, category: 'Behavioral (Adaptability)', difficulty: 'Medium', evalCriteria: 'Structured learning strategy, de-risking early spikes, clean delivery.', sourceHint: 'Learning Velocity' },
+      { key: 'beh_initiative', question: `Tell me about a recurring pain point or manual bottleneck no one asked you to fix, yet you took ownership and automated or improved it.`, category: 'Behavioral (Initiative)', difficulty: 'Medium', evalCriteria: 'Bias for action, quantified team time saved, proactive ownership.', sourceHint: 'Proactive Ownership' },
+      { key: 'beh_user_impact', question: `Describe a technical decision you made specifically because you put yourself in the end-user's shoes, even if it required extra engineering effort.`, category: 'Behavioral (Customer Focus)', difficulty: 'Medium', evalCriteria: 'Empathy for UX/reliability, measurable customer benefit.', sourceHint: 'User Empathy' },
+      { key: 'beh_underperform', question: `Tell me about a time a launch or feature you worked on underperformed expectations. How did you diagnose why and iterate on it?`, category: 'Behavioral (Resilience)', difficulty: 'High', evalCriteria: 'Metric-driven post-launch analysis, adaptability, outcome improvement.', sourceHint: 'Data-Driven Iteration' },
+      { key: 'beh_high_stakes', question: `Walk me through your highest-pressure moment during "${p1}". How did you keep your team calm and structured while executing?`, category: 'Behavioral (Composure)', difficulty: 'High', evalCriteria: 'Clear prioritization under pressure, transparent communication.', sourceHint: 'Crisis Execution' },
+      { key: 'beh_consensus', question: `Describe a situation where two strong engineers on your team held opposing architectural views. How did you help facilitate a productive decision?`, category: 'Behavioral (Facilitation)', difficulty: 'High', evalCriteria: 'Objective pros/cons matrix, time-boxed RFCs/spikes, buy-in.', sourceHint: 'Technical Facilitation' },
+      { key: 'beh_legacy', question: `Tell me about working in a fragile legacy codebase without good documentation. How did you build confidence to modify it safely?`, category: 'Behavioral (Craftsmanship)', difficulty: 'Medium', evalCriteria: 'Characterization tests, incremental refactoring, leaving code cleaner.', sourceHint: 'Engineering Craft' }
     ],
     'HR / Screening': [
-      {
-        id: 1,
-        question: `Walk me through your resume highlights—especially your work on ${primarySkill} and "${projectHook}"—and explain why this ${roleLabel} step excites you.`,
-        category: 'HR / Screening (Introduction)',
-        difficulty: 'Easy',
-        evalCriteria: 'Clear 90-second narrative connecting resume milestones to next career step.',
-        sourceHint: 'Resume Pitch Walkthrough'
-      },
-      {
-        id: 2,
-        question: `Based on the skills listed on your resume (${signals.matchedSkills.slice(0, 3).join(', ')}), where do you want to grow deepest over the next 2–3 years?`,
-        category: 'HR / Screening (Career Goals)',
-        difficulty: 'Easy',
-        evalCriteria: 'Clear technical growth trajectory and alignment.',
-        sourceHint: 'Career Trajectory'
-      },
-      {
-        id: 3,
-        question: `What are your current compensation expectations, notice period availability, and preferences regarding hybrid/remote or relocation logistics?`,
-        category: 'HR / Screening (Logistics & Comp)',
-        difficulty: 'Easy',
-        evalCriteria: 'Transparent, researched market range, clear notice timeline, flexibility.',
-        sourceHint: 'Screening readiness'
-      },
-      {
-        id: 4,
-        question: `Looking back at the projects on your resume, what team culture and engineering workflow brings out your best work?`,
-        category: 'HR / Screening (Culture Fit)',
-        difficulty: 'Easy',
-        evalCriteria: 'Self-awareness, collaborative mindset, constructive communication.',
-        sourceHint: 'Team compatibility'
-      },
-      {
-        id: 5,
-        question: `What motivates you most when choosing your next team, and what top two strengths from your resume would you bring on Day 1?`,
-        category: 'HR / Screening (Motivation)',
-        difficulty: 'Easy',
-        evalCriteria: 'Positive framing toward impact and core strengths.',
-        sourceHint: 'Resume Strengths Alignment'
-      }
+      { key: 'hr_intro', question: `Walk me through your resume highlights—especially your work with ${s0} and "${p0}"—and explain why this ${targetRole} direction excites you.`, category: 'HR / Screening (Introduction)', difficulty: 'Easy', evalCriteria: 'Clear 90-second story tying resume to role goals.', sourceHint: 'Resume Pitch' },
+      { key: 'hr_goals', question: `Based on the skills on your resume (${rotatedSkills.slice(0, 3).join(', ')}), where do you see yourself growing technically over the next 2–3 years?`, category: 'HR / Screening (Career Vision)', difficulty: 'Easy', evalCriteria: 'Realistic trajectory, curiosity, commitment to depth.', sourceHint: 'Career Goals' },
+      { key: 'hr_comp', question: `What are your current compensation expectations, notice period / start-date availability, and preferences for remote, hybrid, or relocation?`, category: 'HR / Screening (Logistics)', difficulty: 'Easy', evalCriteria: 'Clear market-aligned expectations, notice transparency, flexibility.', sourceHint: 'Screening Logistics' },
+      { key: 'hr_culture', question: `What type of engineering culture, autonomy level, and manager feedback style brings out your best performance?`, category: 'HR / Screening (Culture Fit)', difficulty: 'Easy', evalCriteria: 'Self-awareness, collaborative mindset, healthy communication.', sourceHint: 'Culture Alignment' },
+      { key: 'hr_motivation', question: `What prompted you to explore new roles right now, and what top two criteria matter most when evaluating your next engineering team?`, category: 'HR / Screening (Motivation)', difficulty: 'Easy', evalCriteria: 'Positive forward-looking framing, clear decision priorities.', sourceHint: 'Motivation Check' },
+      { key: 'hr_proudest', question: `Out of everything on your resume, which accomplishment or project ("${p0}") are you most proud of, and why?`, category: 'HR / Screening (Highlight)', difficulty: 'Easy', evalCriteria: 'Genuine passion, clear personal contribution, clear outcome.', sourceHint: 'Resume Pride Point' },
+      { key: 'hr_strengths', question: `If I asked your closest engineering teammate to name your top two superpowers and one area you're actively sharpening, what would they say?`, category: 'HR / Screening (Self-Awareness)', difficulty: 'Medium', evalCriteria: 'Honest balanced self-reflection with concrete growth actions.', sourceHint: 'Peer Perspective' },
+      { key: 'hr_learning', question: `Technology evolves rapidly around ${s0} and AI tooling. How do you stay sharp and evaluate which new tools are worth adopting?`, category: 'HR / Screening (Continuous Learning)', difficulty: 'Easy', evalCriteria: 'Hands-on building habits, pragmatic signal-vs-hype filter.', sourceHint: 'Learning Habits' },
+      { key: 'hr_pace', question: `How do you manage multiple competing priorities across bugs, feature delivery, and code reviews without burning out?`, category: 'HR / Screening (Work Style)', difficulty: 'Medium', evalCriteria: 'Prioritization frameworks, async communication, boundary hygiene.', sourceHint: 'Time Management' },
+      { key: 'hr_remote', question: `Tell me how you maintain strong alignment, visibility, and trust with teammates in hybrid or distributed remote environments.`, category: 'HR / Screening (Remote Fit)', difficulty: 'Easy', evalCriteria: 'Over-communicating context in docs/PRs, proactive pairing, responsiveness.', sourceHint: 'Distributed Teamwork' },
+      { key: 'hr_questions', question: `When interviewing with a hiring manager or VP of Engineering, what are the most important questions you ask to verify team fit?`, category: 'HR / Screening (Evaluation)', difficulty: 'Easy', evalCriteria: 'Thoughtful curiosity about engineering bar, roadmap, and metrics.', sourceHint: 'Two-Way Fit' },
+      { key: 'hr_misconception', question: `What is one thing people often misunderstand about working with you—or about your resume background—at first glance?`, category: 'HR / Screening (Perspective)', difficulty: 'Medium', evalCriteria: 'Authentic communication and reframing potential misconceptions cleanly.', sourceHint: 'Communication Clarity' }
     ],
     'Project Deep-Dive': [
-      {
-        id: 1,
-        question: `Focusing on your resume project ("${projectHook}"), walk me through the end-to-end architecture and the single hardest technical challenge you solved.`,
-        category: 'Project Deep-Dive (Architecture)',
-        difficulty: 'High',
-        evalCriteria: 'Deep ownership ("I" vs "we"), component boundaries, concrete bottleneck resolution.',
-        sourceHint: 'Extracted directly from your Resume'
-      },
-      {
-        id: 2,
-        question: `In "${projectHook}", why did you choose ${primarySkill} and ${secondarySkill} over alternative tools, and what tradeoffs would you revisit today?`,
-        category: 'Project Deep-Dive (Tradeoffs)',
-        difficulty: 'High',
-        evalCriteria: 'Balanced pros/cons analysis, intellectual honesty on hindsight improvements.',
-        sourceHint: `Resume Stack: ${primarySkill} + ${secondarySkill}`
-      },
-      {
-        id: 3,
-        question: `What concrete metrics or user outcomes improved because of "${projectHook}"? How did you measure and validate them?`,
-        category: 'Project Deep-Dive (Metrics & Verification)',
-        difficulty: 'Medium',
-        evalCriteria: 'Telemetry, benchmarking methodology, business/latency KPIs.',
-        sourceHint: 'Quantified Resume Impact'
-      },
-      {
-        id: 4,
-        question: `Looking at your other resume work ("${projectHook2}"), describe a tricky edge case (race condition, timeout, or bad payload) and how your implementation handled recovery.`,
-        category: 'Project Deep-Dive (Edge Cases)',
-        difficulty: 'High',
-        evalCriteria: 'Retry/backoff, schema validation, fallback state, observability.',
-        sourceHint: 'Secondary Resume Project Probe'
-      },
-      {
-        id: 5,
-        question: `If usage on "${projectHook}" grew 50x overnight, which bottleneck in ${secondarySkill} or your backend would break first, and how would you scale it?`,
-        category: 'Project Deep-Dive (Scale Limit)',
-        difficulty: 'High',
-        evalCriteria: 'Bottleneck identification (DB locks, single-node memory, sync I/O) and scaling plan.',
-        sourceHint: 'Resume System Scalability'
-      }
+      { key: 'proj_arch', question: `Focusing on "${p0}", walk me through the end-to-end system architecture and the single hardest engineering bottleneck you personally solved.`, category: 'Project Deep-Dive (Architecture)', difficulty: 'High', evalCriteria: 'Individual ownership ("I" vs "we"), component boundaries, bottleneck resolution.', sourceHint: 'Resume Project' },
+      { key: 'proj_tradeoff', question: `In "${p0}", why did you select ${s0} and ${s1} over alternative technologies, and what architectural choice would you change today?`, category: 'Project Deep-Dive (Tradeoffs)', difficulty: 'High', evalCriteria: 'Balanced pros/cons, intellectual honesty on hindsight improvements.', sourceHint: `Resume Stack: ${s0}` },
+      { key: 'proj_metrics', question: `What concrete metrics or user outcomes improved because of "${p0}"? How did you benchmark and validate those numbers?`, category: 'Project Deep-Dive (Metrics)', difficulty: 'Medium', evalCriteria: 'Telemetry, before/after benchmarks, reliability or latency KPIs.', sourceHint: 'Quantified Impact' },
+      { key: 'proj_edge', question: `Looking at "${p1}", describe an unexpected edge case (network timeout, race condition, malformed input) and how your code recovered cleanly.`, category: 'Project Deep-Dive (Edge Cases)', difficulty: 'High', evalCriteria: 'Retry/backoff, validation schemas, graceful degradation.', sourceHint: 'Production Resilience' },
+      { key: 'proj_scale', question: `If traffic on "${p0}" spiked 50x overnight, which single component or database query would fail first, and how would you re-architect it?`, category: 'Project Deep-Dive (Scale Limit)', difficulty: 'High', evalCriteria: 'Bottleneck identification and horizontal scaling roadmap.', sourceHint: 'Scalability Stress-Test' },
+      { key: 'proj_sec', question: `In "${p0}", how did you protect sensitive user data, credentials, or API routes against unauthorized access or leaks?`, category: 'Project Deep-Dive (Security)', difficulty: 'High', evalCriteria: 'Encryption at rest/transit, least-privilege auth, sanitized logging.', sourceHint: 'Security Design' },
+      { key: 'proj_data_model', question: `Walk through the core data schema behind "${p0}". Why did you organize entities and indexes that way, and how did the schema evolve?`, category: 'Project Deep-Dive (Data Modeling)', difficulty: 'Medium', evalCriteria: 'Normalization vs denormalization tradeoffs, query patterns, migrations.', sourceHint: 'Data Architecture' },
+      { key: 'proj_third_party', question: `When "${p0}" depended on external APIs, LLMs, or third-party services, how did you isolate failures, timeouts, and rate limits?`, category: 'Project Deep-Dive (Integrations)', difficulty: 'High', evalCriteria: 'Timeouts, circuit breakers, structured output validation, deterministic fallbacks.', sourceHint: 'External Resilience' },
+      { key: 'proj_debug', question: `What was the trickiest bug you hunted down while building "${p1}"? Walk step-by-step through your hypothesis and root cause.`, category: 'Project Deep-Dive (Debugging)', difficulty: 'High', evalCriteria: 'Systematic narrowing, log/trace telemetry, permanent regression fix.', sourceHint: 'Root Cause Analysis' },
+      { key: 'proj_testing', question: `How did you verify correctness across "${p0}" before shipping? What parts were automated vs tested manually, and why?`, category: 'Project Deep-Dive (Verification)', difficulty: 'Medium', evalCriteria: 'Test coverage on critical paths, smoke/integration checks, CI gates.', sourceHint: 'Verification Strategy' },
+      { key: 'proj_cost', question: `If asked to cut infrastructure or external API costs on "${p0}" by 50% without degrading user experience, where would you optimize?`, category: 'Project Deep-Dive (Cost Efficiency)', difficulty: 'Medium', evalCriteria: 'Caching hits, payload slimming, batching, compute tier rightsizing.', sourceHint: 'FinOps & Efficiency' },
+      { key: 'proj_observability', question: `If "${p0}" started silently failing for 5% of users in production right now, how quickly would your monitoring alert you and pinpoint the cause?`, category: 'Project Deep-Dive (Observability)', difficulty: 'High', evalCriteria: 'SLIs/SLOs, structured logs with correlation IDs, error budgets.', sourceHint: 'Production Telemetry' }
     ],
     'Company-Specific': [
-      {
-        id: 1,
-        question: signals.hasJD
-          ? `Based on ${compName}'s ${companyType} profile and this ${targetRole} JD, how would you apply your resume experience in ${primarySkill} during your first 90 days?`
-          : `Based on your resume strengths (${primarySkill}, ${secondarySkill}) and ${compName}'s ${companyType} environment, how would you drive impact in your first 90 days?`,
-        category: 'Company-Specific (Role Alignment)',
-        difficulty: 'Medium',
-        evalCriteria: '30-60-90 clarity aligning resume skills to company stage.',
-        sourceHint: `Target: ${compName}`
-      },
-      {
-        id: 2,
-        question: `${compName} operates as a ${companyType} organization requiring ${cleanSeniority} ownership. Using examples from your resume, how do you balance shipping velocity with architectural rigor?`,
-        category: 'Company-Specific (Stage & Culture)',
-        difficulty: 'Medium',
-        evalCriteria: 'Stage-appropriate engineering judgment backed by resume evidence.',
-        sourceHint: `Company type: ${companyType}`
-      },
-      {
-        id: 3,
-        question: signals.hasJD
-          ? `The optional JD highlights ${gapSkill} alongside ${secondarySkill}. How do you leverage your ${primarySkill} background to ramp up quickly on adjacent domain requirements?`
-          : `Your resume highlights "${projectHook}". How would that hands-on experience transfer directly to solving scale challenges at a ${companyType} company like ${compName}?`,
-        category: 'Company-Specific (Transferable Execution)',
-        difficulty: 'High',
-        evalCriteria: 'Learning velocity and transferable systems fundamentals.',
-        sourceHint: signals.hasJD ? `JD Gap Focus: ${gapSkill}` : 'Resume-to-Company Transfer'
-      },
-      {
-        id: 4,
-        question: `Imagine ${compName} is shipping a flagship feature relying on ${primarySkill} and ${tertiarySkill}. How would you scope, de-risk, and validate it before launch?`,
-        category: 'Company-Specific (Execution)',
-        difficulty: 'Medium',
-        evalCriteria: 'Cross-functional scoping, incremental milestones, rollout safety.',
-        sourceHint: `Resume Stack Delivery`
-      },
-      {
-        id: 5,
-        question: `What specific technical bottleneck do you anticipate a ${companyType} company like ${compName} hits at scale, and how does your experience with ${secondarySkill} help solve it?`,
-        category: 'Company-Specific (Industry Insight)',
-        difficulty: 'High',
-        evalCriteria: 'Domain awareness, proactive architectural insight.',
-        sourceHint: 'Strategic alignment'
-      }
+      { key: 'comp_90d', question: signals.hasJD ? `Based on ${compName}'s ${companyType} profile and this ${targetRole} JD, how would you apply your ${s0} background in your first 90 days?` : `Based on your resume strengths (${s0}, ${s1}) and ${compName}'s ${companyType} setting, how would you create measurable value in your first 90 days?`, category: 'Company-Specific (90-Day Plan)', difficulty: 'Medium', evalCriteria: '30-60-90 onboarding impact aligning resume skills to company stage.', sourceHint: `Target: ${compName}` },
+      { key: 'comp_velocity', question: `${compName} operates as a ${companyType} organization requiring ${cleanSeniority} ownership. Using your resume projects, how do you balance speed with architectural rigor?`, category: 'Company-Specific (Stage Fit)', difficulty: 'Medium', evalCriteria: 'Stage-appropriate judgment backed by resume evidence.', sourceHint: `Stage: ${companyType}` },
+      { key: 'comp_transfer', question: signals.hasJD ? `The optional JD emphasizes ${gapSkill} alongside ${s1}. How would you leverage your ${s0} foundation to ramp up quickly?` : `Your resume highlights "${p0}". How does that hands-on execution transfer directly to solving reliability or product problems at a ${companyType} company?`, category: 'Company-Specific (Transferability)', difficulty: 'High', evalCriteria: 'Transferable engineering fundamentals and ramp-up velocity.', sourceHint: 'Resume Transfer' },
+      { key: 'comp_launch', question: `Imagine ${compName} is shipping a flagship feature relying on ${s0} and ${s2}. How would you partner with Product to de-risk technical delivery?`, category: 'Company-Specific (Execution)', difficulty: 'Medium', evalCriteria: 'Incremental rollout, feature flags, clear stakeholder alignment.', sourceHint: 'Product Partnership' },
+      { key: 'comp_scale', question: `What core technical bottleneck do you anticipate a ${companyType} company faces as traffic grows 10x, and how does your ${s1} experience help solve it?`, category: 'Company-Specific (Scale)', difficulty: 'High', evalCriteria: 'Domain awareness and proactive architectural insight.', sourceHint: 'Scale Strategy' },
+      { key: 'comp_buy_vs_build', question: `At a ${companyType} team like ${compName}, how do you evaluate when to build custom infrastructure in-house (as in "${p0}") vs adopting managed SaaS/open source?`, category: 'Company-Specific (Architecture)', difficulty: 'High', evalCriteria: 'TCO analysis, core differentiator focus, maintenance burden.', sourceHint: 'Strategic Tradeoffs' },
+      { key: 'comp_code_bar', question: `How do you uphold a high engineering bar in code reviews and design docs without slowing down a fast-moving ${companyType} team?`, category: 'Company-Specific (Culture)', difficulty: 'Medium', evalCriteria: 'Constructive nit-vs-blocker distinction, automated linting/CI, concise RFCs.', sourceHint: 'Team Velocity' },
+      { key: 'comp_compliance', question: `How would you approach data privacy, auditability, and multi-tenant isolation if building enterprise customer workflows at ${compName}?`, category: 'Company-Specific (Enterprise Trust)', difficulty: 'High', evalCriteria: 'Tenant scoping, RBAC enforcement, PII protection, audit trails.', sourceHint: 'Enterprise Security' },
+      { key: 'comp_experiment', question: `How do you instrument A/B experiments, telemetry, and fast rollback switches when shipping high-visibility changes to users at ${compName}?`, category: 'Company-Specific (Experimentation)', difficulty: 'Medium', evalCriteria: 'Feature flags, cohort metrics, automated canary rollback.', sourceHint: 'Data-Driven Shipping' },
+      { key: 'comp_oncall', question: `What does healthy on-call operational ownership look like to you at a ${companyType} company—from runbooks to post-incident follow-ups?`, category: 'Company-Specific (Operations)', difficulty: 'Medium', evalCriteria: 'Actionable alerts, runbook automation, blameless RCA tracking.', sourceHint: 'Operational Excellence' }
     ]
   };
 
-  const selectedList = (banks[interviewType] || banks['Technical']).slice(0, count);
+  const pool = banks[interviewType] || banks['Technical'];
+  const historyKey = `${sessionKey}:${interviewType}`;
+  const serverHistory = recentAskedBySessionType.get(historyKey) || [];
+
+  const excludedSet = new Set([
+    ...excludeQuestions.map(normalizeQText),
+    ...serverHistory.filter(q => !q.startsWith('__key:')).map(normalizeQText),
+  ]);
+
+  const excludedKeys = new Set(
+    serverHistory.filter(item => item.startsWith('__key:')).map(item => item.slice(6))
+  );
+
+  let unseen = pool.filter(item => !excludedKeys.has(item.key) && !excludedSet.has(normalizeQText(item.question)));
+
+  let selected;
+  if (unseen.length >= count) {
+    selected = shuffleArray(unseen).slice(0, count);
+  } else {
+    const remainderNeeded = count - unseen.length;
+    const seenPool = shuffleArray(pool.filter(item => !unseen.includes(item)));
+    selected = [...shuffleArray(unseen), ...seenPool.slice(0, remainderNeeded)];
+    recentAskedBySessionType.set(historyKey, []);
+  }
+
+  const updatedHistory = [
+    ...(recentAskedBySessionType.get(historyKey) || []),
+    ...selected.map(item => item.question),
+    ...selected.map(item => `__key:${item.key}`),
+  ].slice(-60);
+  recentAskedBySessionType.set(historyKey, updatedHistory);
+
+  const formattedQuestions = selected.map((item, idx) => ({
+    id: idx + 1,
+    question: item.question,
+    category: item.category,
+    difficulty: item.difficulty,
+    evalCriteria: item.evalCriteria,
+    sourceHint: item.sourceHint,
+  }));
+
   return {
     analysis: {
       matchedSkills: signals.matchedSkills,
       identifiedGaps: signals.identifiedGaps,
       projectHooks: signals.projectHooks,
       tailoringStrategy: signals.hasJD
-        ? `Tailored ${count} ${interviewType} questions combining your uploaded resume (${signals.matchedSkills.slice(0, 4).join(', ')}) with the optional Job Description.`
-        : `Strictly tailored ${count} ${interviewType} questions exclusively from your uploaded resume (${signals.matchedSkills.slice(0, 4).join(', ')}).`,
+        ? `Tailored ${count} fresh non-repeating ${interviewType} questions combining your uploaded resume (${signals.matchedSkills.slice(0, 4).join(', ')}) with the optional Job Description.`
+        : `Strictly tailored ${count} fresh non-repeating ${interviewType} questions exclusively from your uploaded resume (${signals.matchedSkills.slice(0, 4).join(', ')}).`,
     },
-    questions: selectedList,
+    questions: formattedQuestions,
   };
 }
 
@@ -1170,10 +1078,16 @@ async function generatePersonalizedInterview(params) {
     language = 'English',
     resumeContext = '',
     jobDescription = '',
+    excludeQuestions = [],
+    sessionKey = 'local',
     count = 5,
   } = params;
 
   const hasJD = Boolean((jobDescription || '').trim().length > 10);
+  const historyKey = `${sessionKey}:${interviewType}`;
+  const serverRecent = (recentAskedBySessionType.get(historyKey) || []).filter(q => !q.startsWith('__key:'));
+  const mergedExcludes = Array.from(new Set([...excludeQuestions, ...serverRecent])).slice(-25);
+
   const fallbackFn = () => buildFallbackPersonalizedInterview(params);
 
   const prompt = `
@@ -1186,6 +1100,7 @@ Session Parameters:
 - Company: ${company || 'Target Company'} (${companyType})
 - Seniority: ${seniority}
 - Language: ${language}
+- Random Variation Seed: ${Date.now()}_${Math.floor(Math.random() * 100000)}
 
 Candidate Uploaded Resume (PRIMARY & MANDATORY SOURCE):
 """
@@ -1196,6 +1111,11 @@ Target Job Description (${hasJD ? 'PROVIDED - OPTIONAL ALIGNMENT' : 'NOT PROVIDE
 """
 ${hasJD ? jobDescription.slice(0, 4500) : 'None provided. Anchor 100% of questions strictly in the candidate resume skills, experience, and projects above.'}
 """
+
+${mergedExcludes.length > 0 ? `CRITICAL ANTI-REPEAT RULE (MUST OBEY):
+Do NOT repeat, rephrase, or closely mirror ANY of these previously asked questions:
+${mergedExcludes.map((q, i) => `${i + 1}. ${q}`).join('\n')}
+Generate completely fresh, distinct angles and scenarios.` : ''}
 
 Interview Type Focus Rules:
 - Technical: DSA, system design, SQL, frontend/backend architecture, DevOps, or role-specific engineering depth grounded in the skills on the candidate's resume.
@@ -1210,7 +1130,7 @@ Return STRICTLY valid JSON matching this schema without markdown fences:
     "matchedSkills": ["extracted resume skill 1", "skill 2"],
     "identifiedGaps": ${hasJD ? '["optional JD gap 1", "gap 2"]' : '[]'},
     "projectHooks": ["specific project or work item extracted from uploaded resume"],
-    "tailoringStrategy": "1-sentence summary confirming questions were generated from the uploaded resume"
+    "tailoringStrategy": "1-sentence summary confirming fresh non-repeating questions were generated from the uploaded resume"
   },
   "questions": [
     {
@@ -1226,9 +1146,16 @@ Return STRICTLY valid JSON matching this schema without markdown fences:
 `;
 
   const { data, isFallback, validationIssues } = await callGeminiValidated(prompt, AIQuestionsOutputSchema, fallbackFn);
+  const finalQuestions = data.questions.slice(0, count);
+
+  if (!isFallback) {
+    const prev = recentAskedBySessionType.get(historyKey) || [];
+    recentAskedBySessionType.set(historyKey, [...prev, ...finalQuestions.map(q => q.question)].slice(-60));
+  }
+
   return {
     ...data,
-    questions: data.questions.slice(0, count),
+    questions: finalQuestions,
     isFallback,
     validationIssues,
   };

@@ -294,8 +294,10 @@ app.post('/api/interview/evaluate', upload.single('audio'), async (req, res) => 
 // 5a. AI Mock Interview: Personalized Resume + JD Analysis & 5 Interview Types
 app.post('/api/interview/personalized-questions', validateHttpBody(PersonalizedInterviewRequestSchema), async (req, res) => {
   try {
+    const authHeader = req.headers.authorization || '';
+    const sessionKey = authHeader ? authHeader.slice(-16) : (req.ip || 'local');
     console.log(`🤖 [AI Interview] Generating ${req.validatedBody.interviewType} questions for ${req.validatedBody.targetRole}...`);
-    const result = await generatePersonalizedInterview(req.validatedBody);
+    const result = await generatePersonalizedInterview({ ...req.validatedBody, sessionKey });
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('Error in /api/interview/personalized-questions:', err.message);

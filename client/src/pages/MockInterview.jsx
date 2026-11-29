@@ -328,6 +328,14 @@ export default function MockInterview({ onExit }) {
     setLocalAudioMap({});
 
     try {
+      // Collect all previously asked questions for this interviewType (from local history + saved sessions)
+      const localKey = `linkedai_asked_qs_${interviewType}`;
+      const localAsked = JSON.parse(localStorage.getItem(localKey) || '[]');
+      const sessionAsked = (sessionHistory || [])
+        .filter(s => s.interviewType === interviewType)
+        .flatMap(s => (s.turns || []).map(t => t.question));
+      const excludeQuestions = Array.from(new Set([...localAsked, ...sessionAsked])).slice(-40);
+
       const data = await generatePersonalizedQuestionsApi({
         targetRole,
         interviewType,
@@ -337,10 +345,18 @@ export default function MockInterview({ onExit }) {
         language,
         resumeContext,
         jobDescription,
+        excludeQuestions,
         count: questionCount,
       });
 
       if (data.questions && data.questions.length > 0) {
+        // Persist newly asked questions to client anti-repeat history
+        const updatedLocalAsked = Array.from(new Set([
+          ...localAsked,
+          ...data.questions.map(q => q.question),
+        ])).slice(-60);
+        localStorage.setItem(localKey, JSON.stringify(updatedLocalAsked));
+
         setAnalysis(data.analysis || null);
         setQuestions(data.questions);
         setStage('interview');
