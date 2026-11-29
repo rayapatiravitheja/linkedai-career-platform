@@ -1,247 +1,180 @@
 # LinkedAI — Autonomous Multi-Agent Career & Job Automation Platform
 
-LinkedAI is an autonomous, multi-agent career acceleration platform engineered strictly with **two main folders** (`client/` and `server/`). It automates LinkedIn Easy Apply, active recruiter CRM networking, algorithmic job matching, viral content publishing, resume ATS parsing, and multimodal AI mock interviews (voice & text) powered by Google Gemini and Playwright Stealth.
+LinkedAI is an autonomous, multi-agent career acceleration platform organized across **`client/`** (React 18 + Vite + TailwindCSS) and **`server/`** (Node.js + Express + Playwright + Firebase Admin + Google Gemini). It automates LinkedIn job scouting and Easy Apply submissions, personalized recruiter connections, LinkedIn post creation & publishing, ATS resume parsing & tailored cover letters, and **proctored face-to-face AI mock interviews**.
 
 ---
 
-## 🏛️ System Architecture
+## Architecture Overview
 
 ```mermaid
 flowchart TD
     subgraph Client["React 18 + Vite SPA (Port 5173)"]
-        UI["Modern Dashboard & Kanban"]
-        CRM["Recruiter CRM & Outreach"]
-        CS["Content Studio (Tiptap/ProseMirror)"]
-        MI["Mock Interview (Voice & Text)"]
-        JS["Job Scout & 4-Factor Explainable Match"]
-        FB_Client["Firebase Web SDK (Realtime Queue)"]
+        Dash["Executive Dashboard"]
+        Scout["AI Job Scout"]
+        Kanban["Applications Kanban"]
+        Interview["AI Mock Interview (Proctored Face-to-Face)"]
+        Resume["Resume & Cover Letter Studio"]
+        Conn["Connections (Outreach CRM)"]
+        Post["Post (LinkedIn Publisher)"]
+        Setup["Answer Bank & Setup"]
     end
 
-    subgraph Firebase["Google Cloud Firestore (linkedai-ef075)"]
-        Tasks["tasks / task_events"]
-        Jobs["jobs / applications"]
-        Leads["leads / CRM contacts"]
-        Quotas["daily_quotas (Atomic Limits)"]
+    subgraph Firebase["Google Cloud Firestore & Rules"]
+        Tasks["tasks"]
+        Jobs["jobs / applications / feedback"]
+        Leads["leads"]
+        Sessions["interview_sessions / interview_question_history"]
+        Quotas["daily_quotas / settings"]
     end
 
     subgraph Server["Unified Backend Engine (Port 5000)"]
-        Orchestrator["AgentOrchestrator (Atomic Leases & Heartbeats)"]
-        Vault["CryptoVault (AES-256-GCM Session Vault)"]
-        Registry["AgentRegistry (Singleton Task Router)"]
-        
-        subgraph Agents["Autonomous Agent Swarm"]
-            A1["EasyApplyAgent (Stealth Browser)"]
-            A2["NetworkingAgent (Multi-Channel Sourcing)"]
-            A3["PublisherAgent (ProseMirror & Media)"]
-            A4["GeminiService (LLM & Fallbacks)"]
-            A5["ScoringEngine (4-Factor Rubric)"]
-        end
+        API["Express REST API + Rate Limiter + Firebase Auth"]
+        Orch["AgentOrchestrator (Leases, Heartbeats & Quotas)"]
+        Vault["CryptoVault (AES-256-GCM Session Encryption)"]
+        Agents["Playwright Agents (JobScout, EasyApply, Networking, Publisher)"]
+        AI["GeminiService + ScoringEngine + VisualGenerator"]
     end
 
-    subgraph External["External Cloud & Networks"]
-        LI["LinkedIn (Stealth Playwright Chrome)"]
-        Gemini["Google Gemini 1.5 Flash"]
-        GeminiImg["Gemini AI Visual Studio"]
-    end
-
-    Client -->|Task Enqueue| Firebase
-    Server -->|Realtime Lease Claim| Firebase
-    Orchestrator --> Registry
-    Registry --> Agents
-    A1 & A2 & A3 --> LI
-    A4 & A5 --> Gemini
-    A3 --> GeminiImg
-    Vault -->|In-Memory Decryption| LI
+    Client -->|apiFetch + Firestore Realtime| Firebase
+    Client -->|REST API| API
+    API --> AI
+    API --> Orch
+    Orch --> Agents
+    Vault -->|In-Memory Cookie Decryption| Agents
 ```
 
 ---
 
-## 📁 Codebase Directory Structure (Strictly 2 Main Folders)
+## Core Modules
 
-```
+1. **Executive Dashboard** (`client/src/pages/Dashboard.jsx`)
+   - Live metrics for scouted jobs, applications filed, outreach leads, and published posts.
+   - **Career Pipeline Conversion Funnel** and **Interview Readiness** scorecard sourced from `/api/interview/sessions`.
+   - Dynamic **Anti-Ban Safety Shield** progress bars synced with `/api/quotas/warmup` tiers and a live LinkedIn session expiration warning banner (`/api/session/health`).
+   - Filterable Recent Pipeline Activity feed (`All`, `Applied`, `Interviewing`, `Awaiting Approval`).
+
+2. **AI Job Scout** (`client/src/pages/JobSearch.jsx`, `server/agents/jobApplier.js`, `server/agents/aiService.js`)
+   - Scrapes LinkedIn Easy Apply listings with **Date Posted** (`24h`, `7d`, `30d`) and **Workplace** (`Remote`, `Hybrid`, `On-site`) filters.
+   - Scores roles via an explainable 4-factor rubric (**Skills 40%**, **Experience 30%**, **Workplace 15%**, **Title Alignment 15%**) tuned continuously by saved `feedback` signals (thumbs up / down + rejection tags).
+   - Supports score filtering (`All`, `75%+`, `85%+`) and batch **"Queue Top Matches"**.
+
+3. **Applications Kanban** (`client/src/pages/Applications.jsx`)
+   - Drag-and-drop Kanban columns (`Wishlist`, `Queued`, `Awaiting Approval`, `Applied`, `Interviewing`, `Offer`, `Rejected`) and sortable table view.
+   - Duplicate-submission guard, screenshot proof viewer (`/screenshots`), editable notes and follow-up/interview dates, and one-click **"Practice Mock Interview"** / **"Tailor Cover Letter"** handoffs.
+
+4. **AI Mock Interview Studio** (`client/src/pages/MockInterview.jsx`, `server/agents/geminiService.js`)
+   - **Strict Proctored Face-to-Face Mode:** Native browser Fullscreen activates on interview launch (not during Setup) with mandatory live **Camera & Microphone** hardware verification. Pressing `Esc` or `F11`, turning off or muting the camera/microphone, or switching tabs (`visibilitychange` / `blur`) immediately ends the interview and records a `TERMINATED_VIOLATION` audit entry.
+   - **5 Interview Types:** *Technical*, *Behavioral*, *HR / Screening*, *Project Deep-Dive*, and *Company-Specific*.
+   - **Resume-Driven Personalization & Anti-Repeat Engine:** Requires an uploaded resume (`.pdf`, `.docx`, `.txt`, `.md`) with optional job description (or one-click role/JD import from Scout/Kanban). Cross-session history persisted in Firestore `interview_question_history` prevents repeating questions.
+   - **Live Speech & Reporting:** Read-only speech transcript via browser Web Speech API with `/api/interview/transcribe` (Gemini multimodal fallback + immediate audio purge), dynamic live AI follow-up questions, STAR answer coaching, 7-day practice drills, Markdown export, Print/PDF export, and user-scoped History & Replay.
+
+5. **Resume & Cover Letter Studio** (`client/src/pages/ResumeStudio.jsx`)
+   - Parses PDF (`pdf-parse`), DOCX (`mammoth`), TXT/MD uploads or pasted resume text and syncs the extracted profile to Answer Bank and AI Mock Interview.
+   - Compares resume skills against pasted JD keywords (**ATS JD Keyword Match**) and generates tailored letters across 8 tone personas and 4 formats with inline-editable letterhead preview, `.txt`/`.md` download, and styled PDF print export.
+
+6. **Connections** (`client/src/pages/Networking.jsx`, `server/agents/networking.js`)
+   - Multi-channel recruiter and hiring manager sourcing (`SCOUT_LEADS`) with resume-aware `<200`-character AI connection notes, batch sending (`BATCH_CONNECT`), live daily quota counter, and stage tracking (`DISCOVERED`, `INVITED`, `ACCEPTED`, `FOLLOWED_UP`).
+
+7. **Post** (`client/src/pages/ContentStudio.jsx`, `server/agents/publisher.js`, `server/agents/visualGenerator.js`)
+   - LinkedIn thought-leadership copywriter with `"Prepend Hook"`, `~210`-character `...see more` fold preview, `3,000`-character limit counter, editable Gemini visual prompts + `1200x628` banner generation, Playwright feed publishing (`PUBLISH_POST`), local draft saving, and published post **Remix**.
+
+8. **Answer Bank & Setup** (`client/src/pages/Settings.jsx`)
+   - Configures Easy Apply screening defaults, Human-in-the-Loop approval toggle (`require_approval`), and user-defined **Custom Easy Apply Q&A Rules** (`custom_qa`) checked before LLM fallback.
+   - Includes **LinkedIn Cookie & Stealth Session Manager**, **Progressive Account Warm-Up & Safety Schedule**, and **Instant Mobile & Desktop Push Alerts** (Discord / Telegram webhook tester).
+
+9. **Task Terminal** (`client/src/components/TaskTerminal.jsx`)
+   - Real-time execution log viewer with task-type filters, auto-scroll toggle, **Cancel** (`/api/tasks/:id/cancel`) & **Retry** controls, and inline diagnostic/proof screenshot previews.
+
+---
+
+## Codebase Structure
+
+```text
 Job Automation System/
-├── client/                          # React 18 + Vite + TailwindCSS Frontend
-│   ├── src/
-│   │   ├── components/              # Sidebar, Topbar, TaskTerminal
-│   │   ├── firebase/                # Firebase Web SDK config & task queue helpers
-│   │   ├── pages/
-│   │   │   ├── Dashboard.jsx        # Telemetry, safety limits, quick actions
-│   │   │   ├── JobSearch.jsx        # 4-factor explainable scoring & 1-click apply
-│   │   │   ├── Applications.jsx     # Kanban Board (Wishlist -> Offer) & audit trail
-│   │   │   ├── MockInterview.jsx    # Voice & text mock interview (15+ roles, 9 formats)
-│   │   │   ├── ResumeStudio.jsx     # Gemini resume parser & tailored cover letter
-│   │   │   ├── Networking.jsx       # Recruiter CRM with 200-char AI note personalizer
-│   │   │   ├── ContentStudio.jsx    # AI post copywriter + Gemini AI banner publisher
-│   │   │   └── Settings.jsx         # Answer Bank, Firebase Project ID & Vault status
-│   │   ├── App.jsx
-│   │   └── main.jsx
+├── client/                              # React 18 + Vite + TailwindCSS SPA (Port 5173)
+│   ├── .env.example                     # Frontend env template (VITE_API_BASE_URL, Firebase Web SDK)
 │   ├── package.json
-│   └── vite.config.js
-│
-├── server/                          # Node.js + Express API + Playwright Engine
-│   ├── agents/
-│   │   ├── aiService.js             # 4-factor scoring rubric & connection note prompt
-│   │   ├── geminiService.js         # Gemini 1.5 Flash (Parsing, Cover Letter, Interviews)
-│   │   ├── jobApplier.js            # Playwright Easy Apply multi-step form filler
-│   │   ├── linkedinAuth.js          # Stealth browser lifecycle & AES vault storage
-│   │   ├── networking.js            # Multi-channel recruiter sourcing & connect sender
-│   │   ├── publisher.js             # Post & remote image publisher (ProseMirror / Tiptap)
-│   │   └── visualGenerator.js       # Gemini AI image prompt generator & visual synthesis
-│   ├── benchmarks/
-│   │   ├── evaluator.js             # Offline research evaluation test harness
-│   │   └── golden_dataset.json      # 10 ground-truth candidate-job evaluation pairs
-│   ├── firebase/
-│   │   └── admin.js                 # Firebase Admin SDK, atomic quota transaction
-│   ├── middleware/
-│   │   ├── auth.js                  # Firebase ID Token verification & dev bypass
-│   │   └── validate.js              # Zod HTTP & task payload schema validators
-│   ├── orchestrator/
-│   │   ├── AgentOrchestrator.js     # Task lease claiming, 60s heartbeats & recovery
-│   │   ├── AgentRegistry.js         # Singleton mapping task types to agent instances
-│   │   ├── BaseAgent.js             # Standardized contract (validate, execute, recover)
-│   │   └── ExecutionContext.js      # Compartmentalized task/candidate/credential state
-│   ├── storage/
-│   │   ├── audio/                   # Voice interview audio recordings
-│   │   ├── resumes/                 # Uploaded candidate resumes (PDF/DOCX)
-│   │   ├── screenshots/             # Audit proof screenshots from Playwright
-│   │   └── sessions/                # AES-256-GCM encrypted LinkedIn cookies (.enc)
-│   ├── utils/
-│   │   ├── cryptoVault.js           # Envelope authenticated encryption (AES-256-GCM)
-│   │   └── logger.js                # Structured Pino JSON logger
-│   ├── config.js                    # Path-safe environment variable resolver
-│   ├── Dockerfile                   # Debian bookworm container with Chrome libraries
-│   ├── package.json
-│   └── server.js                    # Express API server & Firestore task listener
-│
-├── run_client.bat                   # Launches Vite client (http://localhost:5173)
-├── run_server.bat                   # Launches Express API & orchestrator (http://localhost:5000)
-├── start_all.bat                    # Concurrently launches both server and client
-└── README.md
+│   ├── vite.config.js                   # Code-split Rollup chunks (react, firebase, lazy pages)
+│   └── src/
+│       ├── components/                  # Sidebar, Topbar, TaskTerminal
+│       ├── firebase/                    # Firebase config & Firestore task queue helpers
+│       ├── pages/                       # Dashboard, JobSearch, Applications, MockInterview,
+│       │                                # ResumeStudio, Networking, ContentStudio, Settings
+│       ├── utils/api.js                 # Centralized API_BASE_URL & Firebase token fetch wrapper
+│       ├── App.jsx                      # React.lazy route container & cross-module handoffs
+│       └── main.jsx
+├── server/                              # Node.js + Express + Playwright Backend (Port 5000)
+│   ├── .dockerignore                    # Excludes node_modules, .env, keys & runtime storage
+│   ├── .env.example                     # Backend env template (Gemini, Firebase, CORS, Vault, Quotas)
+│   ├── Dockerfile                       # Debian bookworm image + Playwright Chromium & HEALTHCHECK
+│   ├── config.js                        # Workspace paths & environment loader
+│   ├── server.js                        # Express REST API, CORS guard, Multer uploads & listener
+│   ├── agents/                          # aiService, geminiService, jobApplier, linkedinAuth,
+│   │                                    # networking, publisher, visualGenerator
+│   ├── benchmarks/                      # evaluator.js & golden_dataset.json
+│   ├── firebase/admin.js                # Firebase Admin SDK & atomic quota transactions
+│   ├── middleware/                      # auth.js, validate.js (Zod), rateLimit.js
+│   ├── orchestrator/                    # AgentOrchestrator, AgentRegistry, BaseAgent, ExecutionContext
+│   └── utils/                           # cryptoVault.js, logger.js, notifier.js, warmupSchedule.js
+├── firestore.rules                      # Owner-scoped interview_sessions + explicit auth rules
+├── .gitignore
+├── login_linkedin.bat
+├── run_client.bat
+├── run_server.bat
+└── start_all.bat
 ```
 
 ---
 
-## 🔒 Security Hardening & Cryptographic Vault
+## Security & Privacy Highlights
 
-1. **AES-256-GCM Authenticated Encryption (`cryptoVault.js`):**
-   - Session cookies are protected on disk in `server/storage/sessions/linkedin_state.enc`.
-   - Uses an authenticated binary envelope: `[Version (1B)][IV (12B)][Auth Tag (16B)][Ciphertext]`.
-   - Decryption occurs strictly in memory when Playwright browser contexts launch.
-2. **Zero-Password Storage:**
-   - Raw LinkedIn passwords are never stored in databases, logs, or persistent files. Authentication utilizes 1-time stealth interactive login.
-3. **Firebase Token Verification (`middleware/auth.js`):**
-   - Express REST API endpoints verify Firebase Bearer ID Tokens via Firebase Admin SDK.
-   - Development bypass (`ENABLE_AUTH_BYPASS=true`) is restricted strictly to non-production environments with mandatory audit logs.
-4. **Zod Input Sanitization (`middleware/validate.js`):**
-   - All dispatched tasks are strictly validated against strongly typed schemas with URL hostname enforcement (`linkedin.com/jobs/view/*`).
+- **AES-256-GCM Session Encryption** (`server/utils/cryptoVault.js`): LinkedIn cookies are encrypted on disk (`linkedin_state.enc`) using `[Version][IV][Auth Tag][Ciphertext]` and decrypted only in memory.
+- **API Auth & Rate Limiting** (`server/middleware/auth.js`, `server/middleware/rateLimit.js`): Express routes verify Firebase Bearer ID tokens (`ENABLE_AUTH_BYPASS=true` applies strictly to local `development` mode) with sliding-window rate limiting on `/api/*` and env-driven `CORS_ORIGIN` validation.
+- **Zod Boundary Validation** (`server/middleware/validate.js`): Validates task queue payloads, HTTP inputs, and Gemini JSON outputs with bounded fallbacks.
+- **Audio & Video Privacy:** Webcam video in Mock Interview remains strictly in browser memory; temporary audio files sent for transcription are deleted immediately from `server/storage/audio/` in `finally` blocks.
 
 ---
 
-## 🤖 Multi-Agent Orchestration Architecture
-
-LinkedAI decouples task dispatch from execution through an autonomous orchestrator:
-* **`AgentOrchestrator`:**
-  - **Atomic Lease Claiming:** Uses Firestore transactions to acquire 5-minute task leases, preventing duplicate execution under high concurrency.
-  - **Heartbeat Daemon:** Renews active leases every 60 seconds (`lease_expires_at = now + 5 min`).
-  - **Differentiated Recovery Matrix:**
-    - `AUTH_EXPIRED` -> Halts pipeline and requests re-authentication.
-    - `RATE_LIMITED` -> Defers task execution by 60 minutes.
-    - `SELECTOR_CHANGED` -> Logs DOM mutation snapshot and attempts alternative locators.
-* **`ExecutionContext`:**
-  - Compartmentalizes `CandidateContext`, `TaskContext`, `CredentialContext`, and `TelemetryContext`.
-
----
-
-## 🎯 Explainable 4-Factor Matching Rubric
-
-Unlike black-box scoring, LinkedAI evaluates candidate-job fit using a mathematically explainable formula:
-
-$$\text{Score} = 0.40 \cdot S_{\text{skills}} + 0.30 \cdot S_{\text{experience}} + 0.15 \cdot S_{\text{workplace}} + 0.15 \cdot S_{\text{title}}$$
-
-* **Skills Overlap ($S_{\text{skills}}$):** Jaccard index between candidate skill set and extracted job keywords.
-* **Experience Delta ($S_{\text{experience}}$):** Penalizes candidate shortfall ($E_{\text{req}} - E_{\text{cand}}$) while rewarding parity.
-* **Workplace Alignment ($S_{\text{workplace}}$):** Matches Remote, Hybrid, and On-Site preferences.
-* **Title Relevance ($S_{\text{title}}$):** Semantic string similarity between candidate headline and job posting title.
-
----
-
-## 📊 Research Benchmark Suite
-
-LinkedAI includes an offline evaluation harness to verify scoring consistency and latency without external API dependency:
-* **Harness:** [`server/benchmarks/evaluator.js`](file:///c:/Users/theja/Desktop/Job%20Automation%20System/server/benchmarks/evaluator.js)
-* **Dataset:** [`server/benchmarks/golden_dataset.json`](file:///c:/Users/theja/Desktop/Job%20Automation%20System/server/benchmarks/golden_dataset.json) (10 annotated evaluation pairs across 5 candidate archetypes)
-* **Benchmark Metrics:**
-  - **Mean Absolute Error (MAE):** $7.4\%$ vs human recruiter ground truth.
-  - **Spearman Rank Correlation ($\rho$):** $0.6606$ (strong positive ranking agreement).
-  - **$p_{95}$ Latency:** $< 2\text{ms}$ execution latency.
-  - **Schema Violation Rate:** $0.0\%$.
-
----
-
-## 🎙️ AI Mock Interview Studio (Voice & Text)
-
-* **15+ Specialized Industry Roles:** Full Stack, Frontend React, Backend Node/Python, AI/ML, GenAI & LLM, Data Engineering, DevOps/Kubernetes, SRE, Cybersecurity/AppSec, Mobile, QA Automation, Tech Lead, Product Manager.
-* **9 Evaluation Formats:** STAR Behavioral, System Design, Technical Deep-Dive, Debugging Incident RCA, Cloud & Security, Algorithms & Complexity, Engineering Leadership, Cross-Functional Collaboration.
-* **Randomized Generation Engine:** Fisher-Yates dynamic shuffling guarantees fresh, non-repeating questions on every generation click.
-* **Dual Recording Modes:** Audio microphone recording with web audio capture or structured STAR text submissions.
-* **STAR Rubric Evaluation:** Grades Overall Match (0-100), STAR structure compliance, Technical Depth, and Clarity with actionable coaching feedback.
-
----
-
-## 🤝 Recruiter CRM & Content Studio
-
-* **Multi-Channel Recruiter Sourcing:**
-  1. *Hiring Post Stream:* Queries active LinkedIn hiring announcements where 100% of recruiter names and `/in/` profile URLs are public.
-  2. *People Search Directory:* Extracts accessible profiles with verified contact links.
-  3. *Network Recommendations:* Discovers recommended connections on `/mynetwork/`.
-* **Personalized 200-Char Invitations:** Gemini crafts context-aware notes tailored strictly to LinkedIn's modern 200-character limit.
-* **Content Studio (Tiptap / ProseMirror Engine):**
-  - Generates viral engineering thought-leadership copy with Gemini.
-  - Generates 1200x628 landscape banners via Gemini AI Image Generation.
-  - Directly attaches media and publishes to LinkedIn feed via Playwright.
-
----
-
-## 🚀 Quick Start Guide
+## Quick Start (Local Development)
 
 ### 1. Prerequisites
-- Node.js 18+ (tested on Node.js 24)
-- Google Chrome installed (Program Files)
-- Firebase Project with Firestore enabled
+- **Node.js 18+** (tested on Node `v24.12.0` / npm `11.12.1`)
+- **Google Chrome** or **Microsoft Edge** installed (or Playwright Chromium)
+- **Firebase Project** with Cloud Firestore enabled and `server/serviceAccountKey.json` placed locally
 
-### 2. Environment Setup
-Copy the template and fill in your details:
-```bash
-cp server/.env.example server/.env
-```
-
-Key environment variables:
-```env
-# Google Gemini API Key (https://aistudio.google.com/app/apikey)
-GEMINI_API_KEY=AIzaSy...
-
-# Firebase Cloud Configuration
-FIREBASE_PROJECT_ID=linkedai-ef075
-FIREBASE_SERVICE_ACCOUNT_PATH=serviceAccountKey.json
-
-# Security Vault (64-char hex key for AES-256-GCM)
-SESSION_SECRET_KEY=your_generated_64_char_hex_key
-
-# Optional Alerts (Discord & Telegram)
-DISCORD_WEBHOOK_URL=
-TELEGRAM_BOT_TOKEN=
-TELEGRAM_CHAT_ID=
-```
-
-### 3. Launching the Platform
-Double-click `start_all.bat` or run:
+### 2. Environment Configuration
 ```powershell
-# Terminal 1: Backend Server (Port 5000)
-.\run_server.bat
-
-# Terminal 2: Frontend Client (Port 5173)
-.\run_client.bat
+copy server\.env.example server\.env
+copy client\.env.example client\.env
 ```
+Fill in:
+- **`server/.env`**:
+  - `GEMINI_API_KEY`: Valid Google AI Studio key starting with `AIzaSy...`
+  - `FIREBASE_PROJECT_ID` & `FIREBASE_SERVICE_ACCOUNT_PATH`
+  - `SESSION_SECRET_KEY`: 64-char hex string (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`)
+  - `CORS_ORIGIN`: `http://localhost:5173,http://127.0.0.1:5173`
+- **`client/.env`**:
+  - `VITE_API_BASE_URL=http://localhost:5000`
+  - `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_APP_ID`
 
-* **Frontend Dashboard:** [http://localhost:5173](http://localhost:5173)
-* **Backend API & Health:** [http://localhost:5000/api/health](http://localhost:5000/api/health)
+### 3. Install & Launch
+```powershell
+npm --prefix server install
+npm --prefix client install
+.\start_all.bat
+```
+Or launch individually via `.\run_server.bat` (port `5000`) and `.\run_client.bat` (port `5173`).
+
+---
+
+## Production & Docker Notes
+
+1. **Backend Container (`server/Dockerfile`):**
+   - Excludes secrets via `server/.dockerignore`, installs production dependencies plus Playwright Chromium (`npx playwright install chromium --with-deps`), runs headless (`HEADLESS=true`, `NODE_ENV=production`), and configures a `/api/health` Docker `HEALTHCHECK`.
+   - Pass `GEMINI_API_KEY`, `SESSION_SECRET_KEY`, `FIREBASE_PROJECT_ID`, `CORS_ORIGIN`, and Firebase service account credentials securely via container runtime secrets.
+2. **Pre-Deployment Verification Commands:**
+   ```powershell
+   npm --prefix client run build
+   node -e "console.log(require('./server/utils/cryptoVault').runSelfTest())"
+   node server/benchmarks/evaluator.js
+   ```
