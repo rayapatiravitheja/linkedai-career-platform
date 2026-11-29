@@ -42,8 +42,8 @@ export default function Sidebar({ activeTab, setActiveTab, stats = {} }) {
     { id: 'applications', label: 'Applications Kanban', icon: Kanban, badge: stats.appsCount || null },
     { id: 'mock-interview', label: 'AI Mock Interview', icon: Mic, badge: 'Voice/Text' },
     { id: 'resume-studio', label: 'Resume & Cover Letter', icon: FileText, badge: 'Gemini' },
-    { id: 'networking', label: 'Recruiter CRM', icon: Users, badge: stats.leadsCount || null },
-    { id: 'content', label: 'Content Studio', icon: Sparkles, badge: 'AI' },
+    { id: 'networking', label: 'Connections', icon: Users, badge: stats.leadsCount || null },
+    { id: 'content', label: 'Post', icon: Sparkles, badge: 'AI' },
     { id: 'settings', label: 'Answer Bank & Setup', icon: Settings, badge: null },
   ];
 

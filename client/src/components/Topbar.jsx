@@ -43,8 +43,8 @@ export default function Topbar({
     applications: { title: 'Applications Kanban', desc: 'End-to-end recruitment pipeline with automated audit proofs' },
     'mock-interview': { title: 'AI Mock Interview Suite', desc: 'Resume & JD personalized interviews with live follow-ups, voice/text modes, STAR coaching & replay' },
     'resume-studio': { title: 'Gemini Resume & Cover Letter Studio', desc: 'ATS resume parsing, skills extraction, and personalized tailored cover letter generation' },
-    networking: { title: 'Recruiter CRM & Outreach', desc: 'Automated 1-on-1 personalized networking with 200-char AI notes' },
-    content: { title: 'Viral Content Studio', desc: 'Algorithmic LinkedIn posts + Gemini AI generated visual banners' },
+    networking: { title: 'Connections', desc: 'Automated 1-on-1 personalized networking with 200-char AI notes' },
+    content: { title: 'Post', desc: 'Algorithmic LinkedIn posts + Gemini AI generated visual banners' },
     settings: { title: 'Answer Bank & Settings', desc: 'Easy Apply Answer Bank, LinkedIn session management, account warm-up & webhook alerts' },
   };
 
