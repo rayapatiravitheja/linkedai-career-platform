@@ -94,13 +94,7 @@ export default function App() {
   };
 
   const handleTabChange = (newTab) => {
-    if (newTab === 'mock-interview') {
-      try {
-        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-          document.documentElement.requestFullscreen().catch(() => {});
-        }
-      } catch (_) {}
-    } else if (document.fullscreenElement) {
+    if (newTab !== 'mock-interview' && document.fullscreenElement) {
       try {
         document.exitFullscreen().catch(() => {});
       } catch (_) {}

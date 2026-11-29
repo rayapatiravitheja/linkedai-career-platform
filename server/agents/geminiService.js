@@ -1267,7 +1267,7 @@ Return STRICTLY valid JSON without markdown fences:
 //    (Strictly separates Observable Content Quality vs Voice Delivery)
 // -------------------------------------------------------------
 function computeVoiceDeliveryIndicators(mode, sessionTurns = []) {
-  if (mode !== 'audio') {
+  if (mode !== 'audio' && mode !== 'face-to-face') {
     return null;
   }
 
@@ -1488,7 +1488,7 @@ Return STRICTLY valid JSON without markdown fences:
     ...data,
     mode,
     deliveryIndicators,
-    deliveryNote: mode === 'audio'
+    deliveryNote: (mode === 'audio' || mode === 'face-to-face')
       ? 'Observable acoustic/delivery metrics computed from spoken duration and transcript.'
       : 'Text Mode — Vocal delivery indicators not measured from written text alone.',
     isFallback,

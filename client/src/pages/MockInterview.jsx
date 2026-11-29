@@ -39,7 +39,11 @@ import {
   Minimize2,
   ArrowLeft,
   FileCheck,
-  Printer
+  Printer,
+  Video,
+  VideoOff,
+  ShieldAlert,
+  Camera
 } from 'lucide-react';
 import {
   generatePersonalizedQuestionsApi,
@@ -123,15 +127,18 @@ const SENIORITY_LEVELS = [
 
 export default function MockInterview({ onExit, prefill = null, scoutedJobs = [], applications = [] }) {
   // Stage & Navigation
-  const [stage, setStage] = useState('setup'); // 'setup' | 'interview' | 'report' | 'history'
+  const [stage, setStage] = useState('setup'); // 'setup' | 'interview' | 'report' | 'history' | 'terminated'
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(Boolean(document.fullscreenElement));
 
-  const enterStrictFullscreen = () => {
+  const enterStrictFullscreen = async () => {
     try {
       if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-        document.documentElement.requestFullscreen().catch(() => {});
+        await document.documentElement.requestFullscreen();
       }
-    } catch (_) {}
+      return Boolean(document.fullscreenElement);
+    } catch (_) {
+      return false;
+    }
   };
 
   const exitStrictFullscreen = () => {
@@ -158,7 +165,7 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
   const [seniority, setSeniority] = useState(SENIORITY_LEVELS[2]);
   const [language, setLanguage] = useState('English');
   const [questionCount, setQuestionCount] = useState(5);
-  const [mode, setMode] = useState('audio'); // 'audio' | 'text'
+  const mode = 'face-to-face'; // Strict Proctored Face-to-Face Only
 
   const [uploadedResume, setUploadedResume] = useState(null); // { fileName, fileSize, parsedData }
   const [isUploadingResume, setIsUploadingResume] = useState(false);
@@ -166,10 +173,18 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
   const [resumeContext, setResumeContext] = useState('');
   const [jobDescription, setJobDescription] = useState('');
 
-  // Audio Privacy & Consent Controls (Safeguard #2)
-  const [audioConsent, setAudioConsent] = useState(false);
+  // Mandatory Camera & Microphone Privacy Consent + Hardware Pre-Flight State
+  const [proctoringConsent, setProctoringConsent] = useState(false);
   const [audioRetention, setAudioRetention] = useState('transcript-only'); // 'transcript-only' | 'local-replay'
   const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [hardwareStatus, setHardwareStatus] = useState({
+    camera: 'idle', // 'idle' | 'ready' | 'error'
+    mic: 'idle',
+    error: '',
+  });
+  const [micLevel, setMicLevel] = useState(0);
+  const [launchError, setLaunchError] = useState('');
+  const [violationInfo, setViolationInfo] = useState(null); // { reason, terminatedAt, completedCount }
 
   // Stage 2: Active Interview Session State
   const [analysis, setAnalysis] = useState(null);
@@ -195,6 +210,14 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
   const liveTranscriptRef = useRef('');
   const timerRef = useRef(null);
   const fileUploadRef = useRef(null);
+  const proctorStreamRef = useRef(null);
+  const previewVideoRef = useRef(null);
+  const liveVideoRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const micMeterIntervalRef = useRef(null);
+  const proctorArmedRef = useRef(false);
+  const mutedSinceRef = useRef(null);
+  const blurTimeoutRef = useRef(null);
 
   // Loading States
   const [isStarting, setIsStarting] = useState(false);
@@ -234,20 +257,289 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
     if (prefill.jobDescription) setJobDescription(prefill.jobDescription);
   }, [prefill]);
 
+  const stopProctorStreamOnly = () => {
+    if (micMeterIntervalRef.current) {
+      clearInterval(micMeterIntervalRef.current);
+      micMeterIntervalRef.current = null;
+    }
+    try {
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+      audioCtxRef.current = null;
+    } catch (_) {}
+    if (proctorStreamRef.current) {
+      try {
+        proctorStreamRef.current.getTracks().forEach(t => t.stop());
+      } catch (_) {}
+      proctorStreamRef.current = null;
+    }
+    setMicLevel(0);
+    setHardwareStatus({ camera: 'idle', mic: 'idle', error: '' });
+  };
+
   const stopAllMedia = () => {
+    proctorArmedRef.current = false;
+    mutedSinceRef.current = null;
+    if (blurTimeoutRef.current) {
+      clearTimeout(blurTimeoutRef.current);
+      blurTimeoutRef.current = null;
+    }
     try {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
     } catch (_) {}
     try {
-      if (speechRecRef.current) speechRecRef.current.stop();
+      if (speechRecRef.current) {
+        speechRecRef.current.stop();
+        speechRecRef.current = null;
+      }
     } catch (_) {}
     if (timerRef.current) clearInterval(timerRef.current);
+    setIsRecording(false);
     try {
       if (window.speechSynthesis) window.speechSynthesis.cancel();
     } catch (_) {}
+    stopProctorStreamOnly();
   };
+
+  const attachMicLevelMeter = (stream) => {
+    try {
+      if (micMeterIntervalRef.current) clearInterval(micMeterIntervalRef.current);
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      micMeterIntervalRef.current = setInterval(() => {
+        analyser.getByteFrequencyData(data);
+        const avg = data.reduce((sum, v) => sum + v, 0) / Math.max(1, data.length);
+        setMicLevel(Math.min(100, Math.round((avg / 64) * 100)));
+      }, 120);
+    } catch (_) {}
+  };
+
+  const acquireProctorMedia = async () => {
+    if (proctorStreamRef.current) {
+      const vt = proctorStreamRef.current.getVideoTracks()[0];
+      const at = proctorStreamRef.current.getAudioTracks()[0];
+      if (vt && at && vt.readyState === 'live' && at.readyState === 'live' && vt.enabled && at.enabled) {
+        return proctorStreamRef.current;
+      }
+      stopProctorStreamOnly();
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Camera and microphone APIs are unavailable in this browser.');
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+
+    const videoTrack = stream.getVideoTracks()[0];
+    const audioTrack = stream.getAudioTracks()[0];
+    if (!videoTrack || videoTrack.readyState !== 'live' || !audioTrack || audioTrack.readyState !== 'live') {
+      stream.getTracks().forEach(t => t.stop());
+      throw new Error('Both Camera and Microphone must be active to start a face-to-face interview.');
+    }
+
+    proctorStreamRef.current = stream;
+    setHardwareStatus({ camera: 'ready', mic: 'ready', error: '' });
+    attachMicLevelMeter(stream);
+
+    if (previewVideoRef.current) previewVideoRef.current.srcObject = stream;
+    if (liveVideoRef.current) liveVideoRef.current.srcObject = stream;
+    return stream;
+  };
+
+  const handleTestHardware = async () => {
+    setLaunchError('');
+    try {
+      await acquireProctorMedia();
+    } catch (err) {
+      setHardwareStatus({ camera: 'error', mic: 'error', error: err.message });
+    }
+  };
+
+  // Bind live proctor stream to visible video element whenever stage renders
+  useEffect(() => {
+    if (!proctorStreamRef.current) return;
+    if (stage === 'setup' && previewVideoRef.current) {
+      previewVideoRef.current.srcObject = proctorStreamRef.current;
+    } else if (stage === 'interview' && liveVideoRef.current) {
+      liveVideoRef.current.srcObject = proctorStreamRef.current;
+    }
+  }, [stage, hardwareStatus.camera]);
+
+  // Terminate active session immediately on any proctoring violation
+  const terminateInterviewForViolation = async (reason) => {
+    if (!proctorArmedRef.current) return;
+    proctorArmedRef.current = false;
+
+    const qObj = questions[activeIdx];
+    const capturedTurns = [...sessionTurns];
+    if (qObj && currentAnswer.trim()) {
+      capturedTurns[activeIdx] = {
+        question: qObj.question,
+        category: qObj.category || interviewType,
+        evalCriteria: qObj.evalCriteria || '',
+        answer: currentAnswer.trim(),
+        followUps: activeFollowUps,
+        durationSec: recordingSeconds,
+      };
+    }
+
+    stopAllMedia();
+    exitStrictFullscreen();
+
+    const terminatedAt = new Date().toISOString();
+    setViolationInfo({
+      reason,
+      terminatedAt,
+      completedCount: capturedTurns.filter(Boolean).length,
+    });
+    setStage('terminated');
+
+    try {
+      const violationSession = {
+        id: `int_${Date.now()}`,
+        targetRole,
+        company,
+        companyType,
+        interviewType,
+        seniority,
+        mode: 'face-to-face',
+        proctoringMode: 'face-to-face',
+        status: 'TERMINATED_VIOLATION',
+        violationReason: reason,
+        terminatedAt,
+        overallScore: 0,
+        simulatedReadinessSignal: 'Disqualified (Proctoring Violation)',
+        turns: capturedTurns.filter(Boolean),
+        report: null,
+        createdAt: terminatedAt,
+      };
+      await saveInterviewSessionApi(violationSession);
+      const refreshed = await fetchInterviewSessionsApi();
+      setSessionHistory(refreshed);
+    } catch (_) {}
+  };
+
+  // Strict Zero-Tolerance Proctoring Monitor during active interview
+  useEffect(() => {
+    if (stage !== 'interview') return undefined;
+
+    const armTimer = setTimeout(() => {
+      proctorArmedRef.current = true;
+    }, 300);
+
+    const checkHardwareTracks = () => {
+      if (!proctorArmedRef.current) return;
+      const stream = proctorStreamRef.current;
+      if (!stream) {
+        terminateInterviewForViolation('Proctoring media stream was closed.');
+        return;
+      }
+      const videoTrack = stream.getVideoTracks()[0];
+      const audioTrack = stream.getAudioTracks()[0];
+      if (!videoTrack || videoTrack.readyState !== 'live' || !videoTrack.enabled) {
+        terminateInterviewForViolation('Camera was turned off or disconnected.');
+        return;
+      }
+      if (!audioTrack || audioTrack.readyState !== 'live' || !audioTrack.enabled) {
+        terminateInterviewForViolation('Microphone was turned off or disconnected.');
+        return;
+      }
+      if (videoTrack.muted || audioTrack.muted) {
+        if (!mutedSinceRef.current) {
+          mutedSinceRef.current = Date.now();
+        } else if (Date.now() - mutedSinceRef.current > 1500) {
+          const which = videoTrack.muted ? 'Camera feed muted/covered' : 'Microphone hardware muted';
+          terminateInterviewForViolation(`${which} during face-to-face interview.`);
+          return;
+        }
+      } else {
+        mutedSinceRef.current = null;
+      }
+      if (!document.fullscreenElement) {
+        terminateInterviewForViolation('Fullscreen exited (Esc / F11 / browser un-fullscreen).');
+      }
+    };
+
+    const onFullscreenChange = () => {
+      if (proctorArmedRef.current && !document.fullscreenElement) {
+        terminateInterviewForViolation('Fullscreen exited (Esc / F11 / browser un-fullscreen).');
+      }
+    };
+
+    const onKeyDown = (e) => {
+      if (!proctorArmedRef.current) return;
+      if (e.key === 'Escape' || e.key === 'F11') {
+        e.preventDefault();
+        e.stopPropagation();
+        terminateInterviewForViolation(`Prohibited key pressed during proctored interview (${e.key}).`);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (proctorArmedRef.current && document.hidden) {
+        terminateInterviewForViolation('Switched browser tab or minimized window during interview.');
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (!proctorArmedRef.current) return;
+      blurTimeoutRef.current = setTimeout(() => {
+        if (proctorArmedRef.current && (!document.hasFocus() || document.hidden)) {
+          terminateInterviewForViolation('Window focus lost (Alt+Tab or external application switched).');
+        }
+      }, 400);
+    };
+
+    const onWindowFocus = () => {
+      if (blurTimeoutRef.current) {
+        clearTimeout(blurTimeoutRef.current);
+        blurTimeoutRef.current = null;
+      }
+    };
+
+    const stream = proctorStreamRef.current;
+    const videoTrack = stream?.getVideoTracks()[0];
+    const audioTrack = stream?.getAudioTracks()[0];
+    const onVideoEnded = () => terminateInterviewForViolation('Camera stream stopped during interview.');
+    const onAudioEnded = () => terminateInterviewForViolation('Microphone stream stopped during interview.');
+    videoTrack?.addEventListener('ended', onVideoEnded);
+    audioTrack?.addEventListener('ended', onAudioEnded);
+
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    const pollId = setInterval(checkHardwareTracks, 500);
+
+    return () => {
+      clearTimeout(armTimer);
+      clearInterval(pollId);
+      proctorArmedRef.current = false;
+      videoTrack?.removeEventListener('ended', onVideoEnded);
+      audioTrack?.removeEventListener('ended', onAudioEnded);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [stage, activeIdx, currentAnswer]);
 
   // Text-to-Speech Question Reader
   const speakText = (text) => {
@@ -328,22 +620,39 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
     if (fileUploadRef.current) fileUploadRef.current.value = '';
   };
 
-  // Start Personalized AI Interview Session
+  // Start Proctored Face-to-Face AI Interview Session
   const handleStartInterview = async () => {
+    setLaunchError('');
     if (!resumeContext.trim()) {
-      alert('Please upload your resume first so the AI generates questions based on your actual skills and projects.');
+      setLaunchError('Please upload your resume first so the AI generates questions based on your actual skills and projects.');
       return;
     }
 
-    if (mode === 'audio' && !audioConsent) {
-      alert('Please accept the microphone & recording privacy consent before starting a Voice Interview, or switch to Text Mode.');
+    if (!proctoringConsent) {
+      setLaunchError('You must accept the mandatory Camera, Microphone & Strict Proctoring policy to launch.');
       return;
     }
-
-    // Enforce native browser strict fullscreen on interview launch
-    enterStrictFullscreen();
 
     setIsStarting(true);
+    setViolationInfo(null);
+
+    // 1. Verify & lock active Camera + Microphone hardware before starting
+    try {
+      await acquireProctorMedia();
+    } catch (err) {
+      setIsStarting(false);
+      setLaunchError(`Camera & Microphone required: ${err.message}`);
+      return;
+    }
+
+    // 2. Enforce native browser strict fullscreen BEFORE entering interview stage
+    const fsEntered = await enterStrictFullscreen();
+    if (!fsEntered) {
+      setIsStarting(false);
+      setLaunchError('Fullscreen permission was denied. Strict proctored face-to-face mode requires native Fullscreen.');
+      return;
+    }
+
     setReport(null);
     setSessionTurns([]);
     setActiveIdx(0);
@@ -392,23 +701,26 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
       }
     } catch (err) {
       console.error('Failed to initialize personalized interview:', err);
-      alert('Could not reach backend server. Ensure backend is running on port 5000.');
+      exitStrictFullscreen();
+      setLaunchError('Could not reach backend server. Ensure backend is running on port 5000.');
     } finally {
       setIsStarting(false);
     }
   };
 
-  // Start Microphone + Live Speech-to-Text
+  // Capture answer audio using active proctoring microphone track + live Speech-to-Text
   const startVoiceCapture = async () => {
-    if (!audioConsent) {
-      alert('Microphone consent is required before recording.');
-      return;
-    }
-
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await acquireProctorMedia();
+      const audioTrack = stream.getAudioTracks()[0];
+      if (!audioTrack || audioTrack.readyState !== 'live' || !audioTrack.enabled) {
+        terminateInterviewForViolation('Microphone unavailable when starting answer capture.');
+        return;
+      }
+
+      const recordStream = new MediaStream([audioTrack]);
       audioChunksRef.current = [];
-      const recorder = new MediaRecorder(stream);
+      const recorder = new MediaRecorder(recordStream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
@@ -421,7 +733,6 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
           const url = URL.createObjectURL(blob);
           setLocalAudioMap(prev => ({ ...prev, [activeIdx]: url }));
         }
-        stream.getTracks().forEach(t => t.stop());
 
         // Fallback to server-side Gemini audio transcription if browser STT left answer blank
         const existingText = pendingFollowUpQ ? followUpAnswer : currentAnswer;
@@ -487,8 +798,7 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
         speechRecRef.current = recognition;
       }
     } catch (err) {
-      alert('Microphone access unavailable. Switching to Text Mode or check browser permissions.');
-      setMode('text');
+      terminateInterviewForViolation(`Proctoring microphone capture interrupted: ${err.message}`);
     }
   };
 
@@ -596,6 +906,10 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
 
   const handleCompleteInterview = async () => {
     const completedTurns = commitCurrentTurn();
+    // Disarm proctoring before intentionally stopping streams and leaving fullscreen
+    proctorArmedRef.current = false;
+    stopAllMedia();
+    exitStrictFullscreen();
     setIsGeneratingReport(true);
 
     try {
@@ -603,7 +917,8 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
         targetRole,
         company,
         interviewType,
-        mode,
+        mode: 'face-to-face',
+        proctoringMode: 'face-to-face',
         sessionTurns: completedTurns,
         resumeContext,
         jobDescription,
@@ -620,7 +935,9 @@ export default function MockInterview({ onExit, prefill = null, scoutedJobs = []
           companyType,
           interviewType,
           seniority,
-          mode,
+          mode: 'face-to-face',
+          proctoringMode: 'face-to-face',
+          status: 'COMPLETED',
           audioRetention,
           overallScore: res.report.overallScore,
           simulatedReadinessSignal: res.report.simulatedReadinessSignal,
@@ -734,7 +1051,7 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
       {/* Sticky Strict Full-Screen Studio Header */}
       <header className="sticky top-0 z-40 bg-slate-950/90 backdrop-blur-xl border-b border-slate-800 px-6 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          {onExit && (
+          {onExit && stage !== 'interview' && (
             <button
               type="button"
               onClick={() => {
@@ -750,37 +1067,42 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
           )}
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center text-white shadow">
-              <Mic className="w-4 h-4" />
+              <Video className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white leading-tight">AI Mock Interview Studio</h2>
-              <p className="text-[10px] text-slate-400">Distraction-Free Strict Full-Screen Environment</p>
+              <h2 className="text-sm font-bold text-white leading-tight">AI Face-to-Face Mock Interview Studio</h2>
+              <p className="text-[10px] text-slate-400">
+                {stage === 'interview'
+                  ? 'Strict Proctored Lock Active — Camera, Mic & Fullscreen Required'
+                  : 'Configure session, test Camera & Mic, then enter Proctored Fullscreen'}
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Stage Navigation */}
+        {/* Stage Navigation (Locked during Active Proctored Interview) */}
         <div className="flex flex-wrap items-center bg-slate-900 p-1 rounded-xl border border-slate-800 gap-1">
           <button
-            onClick={() => setStage('setup')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            disabled={stage === 'interview'}
+            onClick={() => stage !== 'interview' && setStage('setup')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               stage === 'setup' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
-            1. Setup & Resume
+            1. Setup &amp; Hardware Check
           </button>
           <button
-            onClick={() => questions.length > 0 && setStage('interview')}
-            disabled={questions.length === 0}
+            onClick={() => questions.length > 0 && stage !== 'terminated' && setStage('interview')}
+            disabled={questions.length === 0 || stage === 'terminated'}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
               stage === 'interview' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
-            2. Live AI Interview
+            2. Live Face-to-Face
           </button>
           <button
-            onClick={() => report && setStage('report')}
-            disabled={!report}
+            onClick={() => report && stage !== 'interview' && setStage('report')}
+            disabled={!report || stage === 'interview'}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 ${
               stage === 'report' ? 'bg-emerald-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
@@ -788,63 +1110,36 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
             3. Feedback Report
           </button>
           <button
+            disabled={stage === 'interview'}
             onClick={() => {
+              if (stage === 'interview') return;
               fetchInterviewSessionsApi().then(setSessionHistory).catch(() => {});
               setStage('history');
             }}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               stage === 'history' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>History & Replay ({sessionHistory.length})</span>
+            <span>History &amp; Replay ({sessionHistory.length})</span>
           </button>
         </div>
 
-        {/* Strict Fullscreen Controls */}
+        {/* Proctoring Guard Status Badge */}
         <div className="flex items-center gap-2">
-          {isNativeFullscreen ? (
-            <button
-              type="button"
-              onClick={exitStrictFullscreen}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
-              title="Exit native browser fullscreen (Esc)"
-            >
-              <Minimize2 className="w-3.5 h-3.5" />
-              <span>Strict Fullscreen Active</span>
-            </button>
+          {stage === 'interview' ? (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-300">
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>
+              <span>PROCTORED LOCK • ESC / F11 / TAB ENDS SESSION</span>
+            </div>
           ) : (
-            <button
-              type="button"
-              onClick={enterStrictFullscreen}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-[11px] font-semibold text-purple-300 cursor-pointer"
-              title="Lock browser into strict full screen"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>Enter Strict Fullscreen</span>
-            </button>
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] font-semibold text-slate-400">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Proctored on Launch</span>
+            </div>
           )}
         </div>
       </header>
-
-      {/* Strict Fullscreen Enforcement Notice during Active Interview */}
-      {stage === 'interview' && !isNativeFullscreen && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 px-6 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-200">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              <strong>Strict Fullscreen Exited:</strong> For an authentic, distraction-free proctored interview experience, stay in native fullscreen mode.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={enterStrictFullscreen}
-            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 cursor-pointer"
-          >
-            Restore Strict Fullscreen
-          </button>
-        </div>
-      )}
 
       {/* Main Content Container */}
       <div className="flex-1 w-full max-w-7xl mx-auto p-6 sm:p-8 space-y-6">
@@ -999,82 +1294,121 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               </div>
             </div>
 
-            {/* Voice vs Text Mode & Privacy Consent Controls */}
+            {/* Mandatory Proctored Face-to-Face Pre-Check & Privacy Controls */}
             <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
                 <h4 className="font-bold text-white text-sm flex items-center gap-2">
-                  <Mic className="w-4 h-4 text-purple-400" />
-                  <span>Interview Mode & Audio Privacy Controls</span>
+                  <Video className="w-4 h-4 text-purple-400" />
+                  <span>Face-to-Face Proctoring &amp; Camera/Mic Check</span>
                 </h4>
-                <div className="flex items-center bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs">
+                <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-purple-600/20 text-purple-300 border border-purple-500/40">
+                  Camera + Mic Mandatory
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                {/* Webcam Test Viewport */}
+                <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-800 aspect-video flex items-center justify-center">
+                  <video
+                    ref={previewVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className={`w-full h-full object-cover -scale-x-100 ${hardwareStatus.camera === 'ready' ? 'block' : 'hidden'}`}
+                  />
+                  {hardwareStatus.camera !== 'ready' && (
+                    <div className="text-center p-4 space-y-1.5 text-xs text-slate-400">
+                      <Camera className="w-6 h-6 mx-auto text-slate-500" />
+                      <p>Camera preview inactive</p>
+                    </div>
+                  )}
+                  <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded bg-black/70 border ${
+                      hardwareStatus.camera === 'ready' ? 'border-emerald-500/40 text-emerald-300' : 'border-slate-700 text-slate-400'
+                    }`}>
+                      {hardwareStatus.camera === 'ready' ? 'CAM READY' : 'CAM IDLE'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Hardware Check Actions + Mic Meter */}
+                <div className="space-y-3 text-xs">
                   <button
                     type="button"
-                    onClick={() => setMode('audio')}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                      mode === 'audio' ? 'bg-purple-600 text-white' : 'text-slate-400'
-                    }`}
+                    onClick={handleTestHardware}
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Mic className="w-3.5 h-3.5" /> Voice Interview
+                    <Camera className="w-4 h-4 text-cyan-400" />
+                    <span>{hardwareStatus.camera === 'ready' ? 'Re-Verify Camera & Mic' : 'Test Camera & Microphone'}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('text')}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                      mode === 'text' ? 'bg-purple-600 text-white' : 'text-slate-400'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5" /> Text Interview
-                  </button>
+
+                  {hardwareStatus.camera === 'ready' && (
+                    <button
+                      type="button"
+                      onClick={stopProctorStreamOnly}
+                      className="w-full py-1.5 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-400 cursor-pointer"
+                    >
+                      Stop Hardware Preview
+                    </button>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Microphone Input Signal</span>
+                      <span className="font-mono">{hardwareStatus.mic === 'ready' ? `${micLevel}%` : 'Offline'}</span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-100"
+                        style={{ width: `${micLevel}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {hardwareStatus.error && (
+                    <p className="text-[11px] text-rose-400">{hardwareStatus.error}</p>
+                  )}
                 </div>
               </div>
 
-              {mode === 'audio' ? (
-                <div className="space-y-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs">
-                  <label className="flex items-start gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={audioConsent}
-                      onChange={(e) => setAudioConsent(e.target.checked)}
-                      className="mt-0.5 rounded border-slate-700 bg-slate-900 text-purple-600"
-                    />
-                    <span className="text-slate-300 leading-snug">
-                      <strong>Microphone & Privacy Consent:</strong> I authorize microphone capture for live speech-to-text transcription and observable delivery pacing (WPM / filler count). Audio is never retained on remote servers.
-                    </span>
-                  </label>
+              <div className="space-y-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={proctoringConsent}
+                    onChange={(e) => setProctoringConsent(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-700 bg-slate-900 text-purple-600"
+                  />
+                  <span className="text-slate-300 leading-snug">
+                    <strong>Strict Face-to-Face Proctoring &amp; Privacy Policy:</strong> Both Camera and Microphone must remain active during the interview inside Fullscreen mode. Pressing <code className="text-rose-300">Esc</code> / <code className="text-rose-300">F11</code>, turning off Camera/Mic, or switching tabs immediately ends the interview. Video frames stay local in your browser; temporary audio is purged immediately after transcription.
+                  </span>
+                </label>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    <div>
-                      <span className="text-[11px] font-semibold text-slate-400 block mb-1">Audio Retention Policy</span>
-                      <select
-                        value={audioRetention}
-                        onChange={(e) => setAudioRetention(e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 text-xs"
-                      >
-                        <option value="transcript-only">Transcript Only (Discard Audio Immediately)</option>
-                        <option value="local-replay">Keep Audio in Browser Memory for Replay</option>
-                      </select>
-                    </div>
-                    <div className="flex items-end">
-                      <label className="flex items-center gap-2 text-slate-300 pb-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ttsEnabled}
-                          onChange={(e) => setTtsEnabled(e.target.checked)}
-                          className="rounded border-slate-700 bg-slate-900 text-purple-600"
-                        />
-                        <span>AI Interviewer Voice Output (TTS)</span>
-                      </label>
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <span className="text-[11px] font-semibold text-slate-400 block mb-1">Audio Retention Policy</span>
+                    <select
+                      value={audioRetention}
+                      onChange={(e) => setAudioRetention(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 text-xs"
+                    >
+                      <option value="transcript-only">Transcript Only (Discard Audio Immediately)</option>
+                      <option value="local-replay">Keep Audio in Browser Memory for Replay</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end">
+                    <label className="flex items-center gap-2 text-slate-300 pb-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ttsEnabled}
+                        onChange={(e) => setTtsEnabled(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-purple-600"
+                      />
+                      <span>AI Interviewer Voice Output (TTS)</span>
+                    </label>
                   </div>
                 </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
-                  <Info className="w-4 h-4 text-blue-400 shrink-0" />
-                  <span>
-                    <strong>Text Mode Active:</strong> Evaluates observable content quality (Clarity, Structure/STAR, Technical Depth, Relevance, Examples). Vocal delivery metrics are marked <code className="text-slate-300">N/A</code>.
-                  </span>
-                </div>
-              )}
+              </div>
             </div>
           </div>
 
@@ -1197,21 +1531,27 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                   />
                 </div>
 
+                {launchError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-[11px] font-semibold">
+                    {launchError}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={handleStartInterview}
-                  disabled={isStarting || isUploadingResume || !resumeContext.trim()}
+                  disabled={isStarting || isUploadingResume || !resumeContext.trim() || !proctoringConsent}
                   className="w-full py-3 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-bold text-xs tracking-wide shadow-lg shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isStarting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Generating Questions from Your Resume...</span>
+                      <span>Locking Camera/Mic &amp; Launching Proctored Session...</span>
                     </>
                   ) : (
                     <>
-                      <Play className="w-4 h-4 fill-current" />
-                      <span>Launch Personalized AI Mock Interview</span>
+                      <Video className="w-4 h-4" />
+                      <span>Launch Proctored Face-to-Face Interview</span>
                     </>
                   )}
                 </button>
@@ -1328,31 +1668,13 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               </div>
             </div>
 
-            {/* Answer Input Panel (Voice STT OR Text) */}
+            {/* Answer Input Panel (Face-to-Face Voice STT Only) */}
             <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
               <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMode('audio')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      mode === 'audio' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400'
-                    }`}
-                  >
-                    <Mic className="w-3.5 h-3.5" /> Voice Mode
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isRecording) stopVoiceCapture();
-                      setMode('text');
-                    }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                      mode === 'text' ? 'bg-purple-600 text-white' : 'bg-slate-900 text-slate-400'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5" /> Text Mode
-                  </button>
+                  <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/20 text-purple-200 border border-purple-500/40">
+                    <Video className="w-3.5 h-3.5 text-purple-400" /> Face-to-Face Voice Answer
+                  </span>
                 </div>
 
                 <span className="text-[11px] font-mono text-slate-400">
@@ -1361,63 +1683,62 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
               </div>
 
               {/* Voice Controls */}
-              {mode === 'audio' && (
-                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    {!isRecording ? (
-                      <button
-                        type="button"
-                        onClick={startVoiceCapture}
-                        className="flex items-center gap-2 px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 cursor-pointer"
-                      >
-                        <Mic className="w-3.5 h-3.5" />
-                        <span>{currentAnswer ? 'Resume Speaking' : 'Start Speaking'}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={stopVoiceCapture}
-                        className="flex items-center gap-2 px-4 py-2 rounded-full bg-slate-800 text-rose-400 border border-rose-500/40 text-xs font-bold animate-pulse cursor-pointer"
-                      >
-                        <Square className="w-3.5 h-3.5 fill-current" />
-                        <span>Stop Recording ({formatTimer(recordingSeconds)})</span>
-                      </button>
-                    )}
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  {!isRecording ? (
+                    <button
+                      type="button"
+                      onClick={startVoiceCapture}
+                      className="flex items-center gap-2 px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 cursor-pointer"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>{currentAnswer ? 'Resume Speaking' : 'Start Speaking'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopVoiceCapture}
+                      className="flex items-center gap-2 px-4 py-2 rounded-full bg-slate-800 text-rose-400 border border-rose-500/40 text-xs font-bold animate-pulse cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>Stop Recording ({formatTimer(recordingSeconds)})</span>
+                    </button>
+                  )}
 
-                    {isTranscribingAudio && (
-                      <span className="flex items-center gap-1.5 text-[11px] text-purple-300 font-semibold">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Transcribing audio...
-                      </span>
-                    )}
+                  {isTranscribingAudio && (
+                    <span className="flex items-center gap-1.5 text-[11px] text-purple-300 font-semibold">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Transcribing audio...
+                    </span>
+                  )}
 
-                    {localAudioMap[activeIdx] && (
-                      <audio src={localAudioMap[activeIdx]} controls className="h-8 max-w-[200px]" />
-                    )}
-                  </div>
-
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {audioRetention === 'local-replay' ? 'Local Replay Enabled' : 'Transcript-Only Privacy'}
-                  </span>
+                  {localAudioMap[activeIdx] && (
+                    <audio src={localAudioMap[activeIdx]} controls className="h-8 max-w-[200px]" />
+                  )}
                 </div>
-              )}
 
-              {/* Live Transcript / Typed Response Box */}
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {audioRetention === 'local-replay' ? 'Local Replay Enabled' : 'Transcript-Only Privacy'}
+                </span>
+              </div>
+
+              {/* Read-Only Live Speech Transcript Box */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-semibold text-slate-400 block">
-                  {pendingFollowUpQ
-                    ? 'Your Follow-Up Response (live speech transcript or type directly):'
-                    : 'Your Answer (live speech transcript or type directly):'}
+                <label className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                  <span>
+                    {pendingFollowUpQ
+                      ? 'Your Spoken Follow-Up Transcript:'
+                      : 'Your Spoken Answer Transcript:'}
+                  </span>
+                  <span className="text-[10px] font-mono text-amber-400/90 flex items-center gap-1">
+                    <Lock className="w-3 h-3" /> Speech-Only (Read-Only)
+                  </span>
                 </label>
                 <textarea
                   rows={6}
+                  readOnly
                   value={pendingFollowUpQ ? followUpAnswer : currentAnswer}
-                  onChange={(e) => pendingFollowUpQ ? setFollowUpAnswer(e.target.value) : setCurrentAnswer(e.target.value)}
-                  placeholder={
-                    interviewType === 'Behavioral'
-                      ? 'Structure with STAR: Situation -> Task -> Specific Actions ("I") -> Quantified Result...'
-                      : 'Frame Context -> Architecture/Approach -> Tradeoffs -> Measurable Outcome...'
-                  }
-                  className="w-full p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500 leading-relaxed"
+                  placeholder='Click "Start Speaking" above while looking at your camera — your spoken answer appears here automatically...'
+                  className="w-full p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder-slate-500 focus:outline-none leading-relaxed cursor-default select-none"
                 />
               </div>
 
@@ -1465,8 +1786,43 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
             </div>
           </div>
 
-          {/* Right Column: Resume + JD Personalization Insights & Quick Finish (5 cols) */}
+          {/* Right Column: Live Face-to-Face Webcam + Insights & Quick Finish (5 cols) */}
           <div className="lg:col-span-5 space-y-4 sticky top-24">
+            {/* Proctored Candidate Webcam & Mic Monitor */}
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800 space-y-3 shadow-xl">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Video className="w-4 h-4 text-emerald-400" /> Live Proctored Feed
+                </span>
+                <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    CAM ON
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    MIC {micLevel}%
+                  </span>
+                </div>
+              </div>
+              <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-black aspect-video">
+                <video
+                  ref={liveVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="w-full h-full object-cover -scale-x-100"
+                />
+                <div className="absolute bottom-2 left-2 right-2 h-1.5 bg-slate-900/90 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-100"
+                    style={{ width: `${micLevel}%` }}
+                  />
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                Video stays private in browser memory. Disabling camera/mic, pressing Esc/F11, or switching tabs immediately ends the session.
+              </p>
+            </div>
+
             {analysis && (
               <div className="glass-panel p-5 rounded-2xl border border-slate-800 space-y-4 shadow-xl">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800">
@@ -1758,6 +2114,64 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
       )}
 
       {/* ============================================================ */}
+      {/* STAGE: TERMINATED DUE TO PROCTORING VIOLATION                */}
+      {/* ============================================================ */}
+      {stage === 'terminated' && violationInfo && (
+        <div className="max-w-2xl mx-auto my-8 glass-panel p-8 rounded-2xl border border-rose-500/40 bg-rose-950/15 space-y-5 text-center shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center mx-auto text-rose-400">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-mono uppercase tracking-wider px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
+              Proctoring Violation — Session Terminated
+            </span>
+            <h3 className="text-2xl font-extrabold text-white pt-2">Mock Interview Ended</h3>
+            <p className="text-xs text-slate-300 leading-relaxed max-w-lg mx-auto">
+              Our strict face-to-face proctoring monitor detected a rule violation and terminated the interview immediately to maintain authentic exam integrity.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-950/80 border border-rose-500/30 text-left space-y-2 text-xs">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Violation Detected:</span>
+              <span className="font-bold text-rose-300 text-right">{violationInfo.reason}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Terminated At:</span>
+              <span className="font-mono text-slate-300">{new Date(violationInfo.terminatedAt).toLocaleTimeString()}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Answered Before Termination:</span>
+              <span className="font-mono text-slate-300">{violationInfo.completedCount} question(s)</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setViolationInfo(null);
+                setStage('setup');
+              }}
+              className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Return to Interview Setup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                fetchInterviewSessionsApi().then(setSessionHistory).catch(() => {});
+                setStage('history');
+              }}
+              className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              View Violation Audit in History
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
       {/* STAGE 4: USER-SCOPED SESSION HISTORY & REPLAY                */}
       {/* ============================================================ */}
       {stage === 'history' && (
@@ -1792,12 +2206,21 @@ ${rep.practicePlan.revisionChecklist.map(c => `- [ ] ${c}`).join('\n')}
                   <div>
                     <h4 className="font-bold text-white text-sm">{sess.targetRole}</h4>
                     <p className="text-[11px] text-slate-400">
-                      {sess.interviewType} {sess.company ? `• ${sess.company}` : ''} • {sess.mode === 'audio' ? 'Voice' : 'Text'}
+                      {sess.interviewType} {sess.company ? `• ${sess.company}` : ''} • {sess.proctoringMode || (sess.mode === 'audio' ? 'Voice' : 'Face-to-Face')}
                     </p>
+                    {sess.status === 'TERMINATED_VIOLATION' && (
+                      <p className="text-[10px] text-rose-400 font-semibold mt-0.5">
+                        Violation: {sess.violationReason}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                      {sess.overallScore}%
+                    <span className={`font-mono text-xs font-bold px-2 py-0.5 rounded border ${
+                      sess.status === 'TERMINATED_VIOLATION'
+                        ? 'text-rose-300 bg-rose-500/15 border-rose-500/30'
+                        : 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                    }`}>
+                      {sess.status === 'TERMINATED_VIOLATION' ? 'Violation Ended' : `${sess.overallScore}%`}
                     </span>
                     <button
                       onClick={(e) => {
