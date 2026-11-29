@@ -5,62 +5,31 @@
 
 FROM node:24-bookworm-slim AS base
 
-# Install official Playwright & Chromium system runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget \
-    gnupg \
-    ca-certificates \
-    libasound2 \
-    libatk-bridge2.0-0 \
-    libatk1.0-0 \
-    libc6 \
-    libcairo2 \
-    libcups2 \
-    libdbus-1-3 \
-    libexpat1 \
-    libfontconfig1 \
-    libgbm1 \
-    libgcc1 \
-    libglib2.0-0 \
-    libgtk-3-0 \
-    libnspr4 \
-    libnss3 \
-    libpango-1.0-0 \
-    libpangocairo-1.0-0 \
-    libstdc++6 \
-    libx11-6 \
-    libx11-xcb1 \
-    libxcb1 \
-    libxcomposite1 \
-    libxcursor1 \
-    libxdamage1 \
-    libxext6 \
-    libxfixes3 \
-    libxi6 \
-    libxrandr2 \
-    libxrender1 \
-    libxss1 \
-    libxtst6 \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-# Copy dependency manifests
-COPY package*.json ./
-
-# Production dependency installation
-RUN npm ci --only=production
-
-# Copy server application code
-COPY . .
-
-# Set environment
 ENV NODE_ENV=production
 ENV PORT=5000
 ENV HEADLESS=true
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+WORKDIR /app
+
+# Copy dependency manifests first for layer caching
+COPY package*.json ./
+
+# Production dependency installation & bundled Playwright Chromium + OS deps
+RUN npm ci --only=production && \
+    npx playwright install chromium --with-deps && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy server application code (secrets/session state excluded via .dockerignore)
+COPY . .
+
+# Ensure writable runtime storage directories exist
+RUN mkdir -p storage/audio storage/resumes storage/screenshots storage/sessions storage/uploads storage/media
 
 EXPOSE 5000
 
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:5000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
 # Start server
 CMD ["node", "server.js"]
-

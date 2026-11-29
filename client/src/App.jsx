@@ -1,17 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import TaskTerminal from './components/TaskTerminal';
 
-// Pages
-import Dashboard from './pages/Dashboard';
-import JobSearch from './pages/JobSearch';
-import Applications from './pages/Applications';
-import Networking from './pages/Networking';
-import ContentStudio from './pages/ContentStudio';
-import Settings from './pages/Settings';
-import MockInterview from './pages/MockInterview';
-import ResumeStudio from './pages/ResumeStudio';
+// Lazy-loaded Pages for optimal bundle chunking
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const JobSearch = lazy(() => import('./pages/JobSearch'));
+const Applications = lazy(() => import('./pages/Applications'));
+const Networking = lazy(() => import('./pages/Networking'));
+const ContentStudio = lazy(() => import('./pages/ContentStudio'));
+const Settings = lazy(() => import('./pages/Settings'));
+const MockInterview = lazy(() => import('./pages/MockInterview'));
+const ResumeStudio = lazy(() => import('./pages/ResumeStudio'));
 import { apiFetch } from './utils/api';
 
 // Firestore Subscriptions & Task Queue
@@ -114,6 +114,11 @@ export default function App() {
 
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
+      <Suspense fallback={
+        <div className="flex-1 flex items-center justify-center bg-slate-950 text-xs text-slate-400 font-mono">
+          Loading module...
+        </div>
+      }>
       {/* Strict Full-Screen Mock Interview Mode */}
       {activeTab === 'mock-interview' ? (
         <div className="fixed inset-0 z-50 bg-slate-950 text-slate-100 overflow-y-auto">
@@ -210,6 +215,7 @@ export default function App() {
           </div>
         </>
       )}
+      </Suspense>
 
       {/* Real-time Task Telemetry Terminal Drawer */}
       <TaskTerminal

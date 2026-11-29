@@ -17,6 +17,10 @@ export function saveFirebaseProjectId(newId) {
 }
 
 const projectId = getSavedFirebaseProjectId();
+const usingDemoFirebase = !import.meta.env.VITE_FIREBASE_API_KEY;
+if (import.meta.env.PROD && usingDemoFirebase) {
+  console.warn('⚠️ Firebase production build is missing VITE_FIREBASE_API_KEY / VITE_FIREBASE_APP_ID in client/.env.');
+}
 
 const firebaseConfig = {
   projectId,

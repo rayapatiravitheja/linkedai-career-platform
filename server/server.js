@@ -47,11 +47,21 @@ const { logger } = require('./utils/logger');
 
 const app = express();
 
+const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
 // -------------------------------------------------------------
 // Security & Privacy Middleware
 // -------------------------------------------------------------
 app.use(cors({
-  origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin ${origin} not permitted by CORS`));
+  },
   credentials: true,
 }));
 app.use(express.json({ limit: '25mb' }));
@@ -101,7 +111,7 @@ app.get('/api/health', (req, res) => {
     sessionActive: sessionHealth.status === 'HEALTHY' || sessionHealth.status === 'EXPIRING_SOON',
     sessionHealth,
     firebaseProject: config.FIREBASE_PROJECT_ID,
-    geminiConfigured: Boolean(config.GEMINI_API_KEY),
+    geminiConfigured: Boolean((config.GEMINI_API_KEY || '').trim().startsWith('AIzaSy')),
     notificationsActive: notifier.isConfigured(),
     securityShield: 'Active (Strict Credential Encryption Enabled)'
   });
@@ -674,10 +684,11 @@ try {
 
 const PORT = config.PORT;
 app.listen(PORT, () => {
+  const validGemini = Boolean((config.GEMINI_API_KEY || '').trim().startsWith('AIzaSy'));
   console.log('====================================================');
   console.log(`  ⚡ LinkedAI Server Active on http://localhost:${PORT}`);
   console.log(`  🔐 Security: Strict Credential Encryption Active`);
-  console.log(`  🤖 Gemini LLM: ${config.GEMINI_API_KEY ? 'Connected' : 'Pending API Key in server/.env'}`);
+  console.log(`  🤖 Gemini LLM: ${validGemini ? 'Connected (AIzaSy verified)' : 'Fallback Mode (set valid AIzaSy... GEMINI_API_KEY in server/.env)'}`);
   console.log(`  🌐 LinkedIn Session: ${hasSession() ? '🟢 Authenticated' : '🔴 Needs Auth'}`);
   console.log('====================================================');
 });
